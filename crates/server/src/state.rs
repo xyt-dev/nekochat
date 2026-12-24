@@ -81,6 +81,7 @@ impl Sessions {
 pub struct AppState {
     pub store: Arc<Store>,
     pub http: reqwest::Client,
+    pub(crate) openai_http: reqwest::Client,
     pub(crate) providers: Arc<crate::providers::ProviderRegistry>,
     pub config: Arc<Config>,
     pub sessions: Sessions,
@@ -110,21 +111,21 @@ impl AppState {
         connect: Duration,
         read: Duration,
     ) -> AppState {
-        let http = reqwest::Client::builder()
-            .connect_timeout(connect)
-            .read_timeout(read)
-            .build()
-            .expect("HTTP client with timeouts only");
+        let builder = || reqwest::Client::builder().connect_timeout(connect).read_timeout(read);
+        let http = builder().build().expect("HTTP client with timeouts only");
+        let openai_http = nekochat_search::config::openai_client(&http, builder)
+            .expect("OpenAI HTTP client configuration");
         let resources = nekochat_resources::ResourceCatalog::load(&config.data_dir.join("skills"))
             .expect("loading validated local resource packs");
         let codex = Arc::new(crate::codex::CodexAccount::new(&config.data_dir));
         providers.push(crate::codex::provider());
         let store = Arc::new(store);
         let providers = Arc::new(crate::providers::ProviderRegistry::new(providers, &store));
-        let search = Arc::new(crate::search::SearchBridge::new(store.clone(), codex.clone(), http.clone()));
+        let search = Arc::new(crate::search::SearchBridge::new(store.clone(), codex.clone(), openai_http.clone()));
         AppState {
             store,
             http,
+            openai_http,
             providers,
             config: Arc::new(config),
             sessions: Sessions::default(),
@@ -160,7 +161,7 @@ impl AppState {
         if key == crate::codex::PROVIDER_KEY {
             provider.api_key = self
                 .codex
-                .access_token(&self.http)
+                .access_token(&self.openai_http)
                 .await
                 .map_err(|message| {
                     crate::api::ApiError::new(axum::http::StatusCode::BAD_GATEWAY, message)

@@ -20,7 +20,9 @@ import urllib.error
 import urllib.request
 
 PROGRAMS = ("nekochat", "nekochat-search")
-PROXY_ENV = {name for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY") for name in (key, key.lower())}
+PROXY_ENV = {"NEKOCHAT_OPENAI_PROXY"} | {
+    name for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY") for name in (key, key.lower())
+}
 
 
 def existing_binaries(root, runtime):

@@ -90,14 +90,15 @@ class DeploymentTests(unittest.TestCase):
         self.assertTrue(self.deploy.matches_service("/old/nekochat", ["nekochat", "serve", "--config=config.toml"], self.root, self.root, self.root / "config.toml", "web"))
 
     def test_runtime_recovery_preserves_proxy_without_unrelated_environment(self):
-        with subprocess.Popen(["/bin/sleep", "60"], env={"HTTPS_PROXY": "http://proxy.example:8080", "UNRELATED": "omit"}) as child:
+        proxies = {"HTTPS_PROXY": "http://proxy.example:8080", "NEKOCHAT_OPENAI_PROXY": "http://127.0.0.1:17890"}
+        with subprocess.Popen(["/bin/sleep", "60"], env={**proxies, "UNRELATED": "omit"}) as child:
             try:
                 with patch.dict(os.environ, {}, clear=True):
                     env = self.deploy.runtime_environment(self.root, self.runtime, set(), [self.deploy.Process.read(child.pid)])
-                self.assertEqual(env["HTTPS_PROXY"], "http://proxy.example:8080")
+                for key, value in proxies.items():
+                    self.assertEqual(env[key], value)
                 self.deploy.save_environment(self.runtime, env, set())
-                self.assertEqual(self.deploy.load_saved_environment(self.runtime)["HTTPS_PROXY"], "http://proxy.example:8080")
-                self.assertNotIn("UNRELATED", self.deploy.load_saved_environment(self.runtime))
+                self.assertEqual(self.deploy.load_saved_environment(self.runtime), proxies)
             finally:
                 child.terminate()
 

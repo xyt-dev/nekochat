@@ -13,6 +13,7 @@ struct Inner {
     runtime_token: String,
     admin_token: String,
     http: reqwest::Client,
+    openai_http: reqwest::Client,
     reader: Reader,
     requests: Registry,
     slots: Arc<tokio::sync::Semaphore>,
@@ -21,8 +22,10 @@ impl Engine {
     pub fn open(data_dir: &FilePath,runtime_token: &str,admin_token: &str) -> Result<Self,SearchError> {
         if runtime_token.trim().is_empty() || admin_token.trim().is_empty() || runtime_token == admin_token || [runtime_token,admin_token].iter().any(|token| token.len() > 16384 || token.chars().any(char::is_control)) { return Err(SearchError::new(400,"distinct_runtime_and_admin_tokens_required")); }
         let vault = Mutex::new(Vault::open(data_dir)?);
-        let http = provider::http_client()?;
-        Ok(Self { inner:Arc::new(Inner { vault,runtime_token:runtime_token.to_owned(),admin_token:admin_token.to_owned(),http,reader:Reader::new()?,requests:Registry::default(),slots:Arc::new(tokio::sync::Semaphore::new(32)) }) })
+        let http = provider::http_builder().build().map_err(|_| SearchError::new(502,"provider_client_configuration_failed"))?;
+        let openai_http = crate::config::openai_client(&http, provider::http_builder)
+            .map_err(|_| SearchError::new(502,"openai_client_configuration_failed"))?;
+        Ok(Self { inner:Arc::new(Inner { vault,runtime_token:runtime_token.to_owned(),admin_token:admin_token.to_owned(),http,openai_http,reader:Reader::new()?,requests:Registry::default(),slots:Arc::new(tokio::sync::Semaphore::new(32)) }) })
     }
     pub fn router(&self) -> Router {
         let runtime = Router::new()
@@ -120,7 +123,11 @@ async fn search(State(state): State<Arc<Inner>>,headers: HeaderMap,value: Result
     } else { None };
     let guard = state.requests.register(&request.request_id)?;
     let _slot = state.slots.clone().try_acquire_owned().map_err(|_| SearchError::new(429,"too_many_search_requests"))?;
-    let work = provider::search(&state.http,&service,&request.query,request.limit,access);
+    let http = match service.kind {
+        ServiceKind::Gpt => &state.openai_http,
+        ServiceKind::Deepseek => &state.http,
+    };
+    let work = provider::search(http,&service,&request.query,request.limit,access);
     tokio::select! {
         biased;
         _ = guard.token.cancelled() => Err(SearchError::new(409,"request_cancelled")),

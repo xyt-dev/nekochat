@@ -575,7 +575,8 @@ impl CodexAccount {
             .send()
             .await
             .map_err(|_| ("ChatGPT token 请求网络失败，请稍后重试", false))?;
-        if !response.status().is_success() {
+        let status = response.status();
+        if !status.is_success() {
             let body: serde_json::Value = response.json().await.unwrap_or_default();
             let code = body
                 .get("error")
@@ -599,6 +600,12 @@ impl CodexAccount {
                     "ChatGPT 会话已失效，请重新授权"
                 } else if code == "invalid_client" {
                     "ChatGPT client 配置无效，请检查账号注册"
+                } else if code == "unsupported_country_region_territory" {
+                    "OpenAI 不支持服务器当前网络所在的地区，请联系管理员检查服务可用范围"
+                } else if status == StatusCode::FORBIDDEN {
+                    "OpenAI 拒绝了授权请求（403），请检查账号权限和服务器网络"
+                } else if status == StatusCode::TOO_MANY_REQUESTS {
+                    "OpenAI 授权请求过于频繁，请稍后重试"
                 } else {
                     "ChatGPT token 服务暂不可用，请稍后重试"
                 },
@@ -963,7 +970,7 @@ pub async fn start(
 ) -> Result<Json<Authorization>, ApiError> {
     state
         .codex
-        .start(&state.http, request.client_id)
+        .start(&state.openai_http, request.client_id)
         .await
         .map(Json)
         .map_err(api_error)
@@ -974,7 +981,7 @@ pub async fn callback(
 ) -> Result<Json<AccountStatus>, ApiError> {
     state
         .codex
-        .complete(&state.http, &request.redirect_url)
+        .complete(&state.openai_http, &request.redirect_url)
         .await
         .map_err(api_error)?;
     Ok(Json(state.codex.status().await))
@@ -987,7 +994,7 @@ pub async fn logout(
     State(state): State<AppState>,
     JsonBody(request): JsonBody<SelectRequest>,
 ) -> Result<Json<AccountStatus>, ApiError> {
-    state.codex.logout(&state.http, &request.client_id).await.map_err(api_error)?;
+    state.codex.logout(&state.openai_http, &request.client_id).await.map_err(api_error)?;
     Ok(Json(state.codex.status().await))
 }
 pub async fn remove_account(
@@ -1038,7 +1045,7 @@ struct Catalog {
 pub async fn catalog(state: &AppState) -> Result<Vec<CatalogModel>, ApiError> {
     let provider = state.authenticated_provider(PROVIDER_KEY).await?;
     let response = state
-        .http
+        .openai_http
         .get(format!("{RESOURCE}/models"))
         .bearer_auth(provider.api_key)
         .timeout(Duration::from_secs(30))
@@ -1392,16 +1399,23 @@ mod tests {
             axum::routing::post(move || {
                 let counter = counter.clone();
                 async move {
-                    if counter.fetch_add(1, Ordering::SeqCst) == 0 {
-                        (
+                    match counter.fetch_add(1, Ordering::SeqCst) {
+                        0 => (
+                            StatusCode::FORBIDDEN,
+                            Json(serde_json::json!({"error": {
+                                "type": "request_forbidden",
+                                "code": "unsupported_country_region_territory",
+                                "message": "private-upstream-detail"
+                            }})),
+                        ),
+                        1 => (
                             StatusCode::SERVICE_UNAVAILABLE,
                             Json(serde_json::json!({"error":"temporarily_unavailable"})),
-                        )
-                    } else {
-                        (
+                        ),
+                        _ => (
                             StatusCode::BAD_REQUEST,
                             Json(serde_json::json!({"error":"invalid_grant"})),
-                        )
+                        ),
                     }
                 }
             }),
@@ -1446,6 +1460,12 @@ mod tests {
             credential.earliest_refresh_at = None;
             private_save(&account.path, &inner.saved).unwrap();
         }
+        let denial = account.access_token_at(&http, &endpoint).await.unwrap_err();
+        assert!(denial.contains("地区") && !denial.contains("稍后重试"));
+        assert!(!denial.contains("private-upstream-detail"));
+        assert!(account.connected());
+        let saved = private_read(&account.path).unwrap().unwrap();
+        assert_eq!(saved.registrations[0].credential.as_ref().unwrap().refresh_token, "refresh");
         assert!(account.access_token_at(&http, &endpoint).await.is_err());
         assert!(account.connected());
         assert!(

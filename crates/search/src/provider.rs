@@ -8,8 +8,10 @@ const DEEPSEEK_FETCH: &str = "https://api.deepseek.com/v1/tools/fetch";
 const OPENAI_RESPONSES: &str = "https://api.openai.com/v1/responses";
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 
-pub(crate) fn http_client() -> Result<Client,SearchError> {
-    Client::builder().retry(reqwest::retry::never()).redirect(reqwest::redirect::Policy::none()).user_agent("nekochat-search/0.1.0").connect_timeout(std::time::Duration::from_secs(10)).timeout(std::time::Duration::from_secs(120)).build().map_err(|_| SearchError::new(502,"provider_client_configuration_failed"))
+pub(crate) fn http_builder() -> reqwest::ClientBuilder {
+    Client::builder().retry(reqwest::retry::never()).redirect(reqwest::redirect::Policy::none())
+        .user_agent("nekochat-search/0.1.0").connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(120))
 }
 async fn successful(response: reqwest::Response) -> Result<Vec<u8>,SearchError> {
     if !response.status().is_success() { return Err(SearchError::http(response.status().as_u16())); }

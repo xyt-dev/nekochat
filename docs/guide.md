@@ -62,7 +62,9 @@ python3 scripts/deploy.py
 
 脚本先复制并检查两个程序，再停止当前网站配置对应的主进程及它所属的搜索子进程，从 `runtime/bin/` 启动 Web 和搜索底座；确认监听端口归属新进程、真实 `/api/health` 返回 200 且首页返回 HTML 后，才删除仓库的整个 `target/`。`--no-clean` 可保留编译缓存。新程序启动失败时保留 `target/`，恢复原程序；原服务在运行时会使用原环境尝试重启，若配置本身也已失效则明确报告恢复启动失败。请勿同时运行其他 Cargo 构建或外部自动重启管理器。
 
-配置、相对路径的工作目录和 `data/` 均继续使用原仓库，不复制正在使用的数据库，也不修改已有授权。脚本继承调用环境、读取原服务所需的环境变量，并在存在时加载 `.env.local`；成功启动后将配置声明的提供商、搜索环境变量及已有的 HTTP/HTTPS/ALL/NO_PROXY（含小写形式）保存到权限 `0600` 的 `runtime/environment.json`，用于之后启动，不打印这些值，也不保存其他无关环境变量。该文件含密钥，整个 `runtime/` 已忽略，不应上传或分享。日志为权限 `0600` 的 `runtime/service.log`。
+配置、相对路径的工作目录和 `data/` 均继续使用原仓库，不复制正在使用的数据库，也不修改已有授权。脚本继承调用环境、读取原服务所需的环境变量，并在存在时加载 `.env.local`；成功启动后将配置声明的提供商、搜索环境变量及已有的 HTTP/HTTPS/ALL/NO_PROXY（含小写形式）和 `NEKOCHAT_OPENAI_PROXY` 保存到权限 `0600` 的 `runtime/environment.json`，用于之后启动，不打印这些值，也不保存其他无关环境变量。该文件含密钥，整个 `runtime/` 已忽略，不应上传或分享。日志为权限 `0600` 的 `runtime/service.log`。
+
+远程管理端的 ChatGPT 授权码由服务器兑换，而不是浏览器。若部署环境为 OpenAI 使用独立的 HTTPS 出口，可在服务环境设置 `NEKOCHAT_OPENAI_PROXY`，值为可信 HTTP 或 HTTPS 代理地址（不含用户名、密码、路径或查询参数），重启后生效。仅 ChatGPT 账号授权、订阅模型和 GPT 搜索访问 `auth.openai.com`、`api.openai.com` 的标准 HTTPS 请求使用该配置。其他 API 站点保留原网络设置；留空或未设置时沿用原代理策略。独立部署搜索服务时需为该服务单独设置。使用前请确认所在地区和账号符合 OpenAI 的服务条件。
 
 ```sh
 python3 scripts/deploy.py status   # 查看当前站点主进程与搜索进程

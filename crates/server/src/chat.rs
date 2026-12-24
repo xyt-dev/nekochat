@@ -346,7 +346,7 @@ pub async fn start_turn(
         owner_user_id: actor_user_id,
         label: model_label(&model.spec.display_name, &provider.label),
         store: state.store,
-        http: state.http,
+        http: if provider.key == crate::codex::PROVIDER_KEY { state.openai_http } else { state.http },
         provider,
         model,
         effort,
