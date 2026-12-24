@@ -1,4 +1,4 @@
-import { type Accessor, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
+import { type Accessor, createMemo, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
 import type { Metrics, NodeStatus, NodeView } from "../api";
 import { type LiveTurn, store } from "../store";
 import { siblingsOf } from "../tree";
@@ -19,6 +19,22 @@ function MessageShell(props: { class: string; children: JSX.Element }) {
     >
       {props.children}
     </div>
+  );
+}
+
+const messageTime = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+const messageTimeDetail = new Intl.DateTimeFormat("zh-CN", {
+  dateStyle: "medium", timeStyle: "medium", hourCycle: "h23",
+});
+
+function MessageTime(props: { at: number }) {
+  const date = createMemo(() => new Date(props.at));
+  return (
+    <time datetime={date().toISOString()} title={messageTimeDetail.format(date())}>
+      {messageTime.format(date())}
+    </time>
   );
 }
 
@@ -82,6 +98,7 @@ export function UserMessage(props: { node: NodeView }) {
         <button type="button" class="act hover-only" onClick={edit}>
           ✎ 编辑
         </button>
+        <MessageTime at={props.node.created_at} />
       </div>
       </div>
     </MessageShell>
@@ -210,6 +227,7 @@ export function AssistantMessage(props: { node: NodeView }) {
       </Show>
       <DebugLine metrics={n().metrics} status={n().status} />
       <div class="msg-actions">
+        <MessageTime at={n().created_at} />
         <SiblingNav node={n()} />
         <button type="button" class="act hover-only" onClick={regenerate}>
           ↻ 重新生成
