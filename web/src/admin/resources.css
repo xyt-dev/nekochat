@@ -1,0 +1,51 @@
+.resource-library .admin-section-heading > label {
+  flex: 0 1 20rem;
+  max-width: 100%;
+}
+
+.resource-pack-title,
+.resource-preview .resource-controls {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+}
+
+.resource-pack .resource-pack-title > h3 { margin: 0; }
+.resource-pack > .mono { margin-top: .25rem; }
+.resource-pack > details {
+  min-width: 0;
+  border-top: 1px solid var(--nk-border);
+  margin: 0;
+}
+
+.resource-preview .resource-controls { align-items: flex-end; }
+.resource-preview .resource-controls label { flex: 1 1 11rem; }
+.resource-preview .resource-pages {
+  max-width: 100%;
+  min-height: 2.5rem;
+  font-variant-numeric: tabular-nums;
+}
+.resource-preview .resource-pages button { padding-inline: .65rem; }
+.resource-preview .admin-asset-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 7.25rem), 1fr));
+  gap: .625rem;
+}
+.resource-preview .admin-asset-grid > p { grid-column: 1 / -1; }
+.resource-preview .admin-asset-grid figure { padding: .5rem; }
+.resource-preview .admin-asset-grid img {
+  width: min(100%, 7.5rem);
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: contain;
+}
+.resource-preview .admin-asset-grid figcaption {
+  color: var(--nk-text-muted);
+  line-height: 1.4;
+}
+.resource-preview > summary:focus-visible,
+.resource-library :is(summary, pre):focus-visible {
+  outline: 2px solid var(--nk-accent);
+  outline-offset: 2px;
+}

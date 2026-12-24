@@ -79,7 +79,7 @@ Ordinary replies default to four clickable suggested questions. Standalone choic
 ### 🌐 Connect web search
 
 - **Two supported search backends.** The standalone `nekochat-search` service supports **DeepSeek Search and Fetch**, as well as **GPT native Web Search with a restricted local reader for web page text**.
-- **Reuse the site's connected ChatGPT subscription.** After connecting an official ChatGPT account in Model Management (`模型管理`), a GPT search service can use that same connection without another sign-in. Subscription mode does not automatically switch to API-key billing.
+- **Reuse the site's connected ChatGPT subscription.** After connecting an official ChatGPT account in Accounts (`账号连接`), a GPT search service can use that same connection without another sign-in. Subscription mode does not automatically switch to API-key billing.
 - **Authorize search per character and track usage separately.** Assign an optional search service to a character card. The server can run a `model → web_search / web_fetch → model` loop within one reply. Separate search charts show calls and token usage in 15-minute buckets, independently of conversation billing.
 
 <p align="center">
@@ -182,7 +182,7 @@ source .env.local
 Adjust `config.toml` for your model connection:
 
 - **Official ChatGPT subscription only (Plus / Pro):** comment out or remove the example `[[providers]]` sections and set `admin_password = "your-admin-password"`.
-- **Any compatible API endpoint:** add a site under Model Management after startup, enter its base URL and API key, fetch its models, and select which ones to list. Changes take effect without restarting. TOML providers also remain supported; their environment keys are required at startup until that provider is overridden or deleted in the admin console.
+- **Any compatible API endpoint:** add a site under API Sites (`API 站点`) after startup, enter its base URL and API key, fetch its models, and select which ones to list. Changes take effect without restarting. TOML providers also remain supported; their environment keys are required at startup until that provider is overridden or deleted in the admin console.
 
 ### 3. Build, deploy, and clean with one command
 
@@ -212,7 +212,7 @@ Existing programs are reused without checking source modification times, so expl
 ### 5. Configure a character and start chatting
 
 1. Open `http://127.0.0.1:10000/admin` and sign in with `admin_password`.
-2. In **Model Management (`模型管理`)**, connect an **official ChatGPT account (Sign in with ChatGPT)**, or add a compatible API site with its URL and key, fetch its model list, and select models to list. Model editing supports context capacities, reasoning levels, and fetching disclosed provider prices with their source; unreported or unsupported price schemes remain unknown.
+2. Connect an official ChatGPT account in **Accounts (`账号连接`)** or add a compatible API endpoint in **API Sites (`API 站点`)**. If your browser runs on a different machine, follow the instructions in Accounts to complete the loopback callback. Open **Model Library (`模型库`)** to list models, set context capacities and reasoning levels, and fetch published prices. Unreported or unsupported prices remain unknown.
 3. Optionally, in **Search Services (`搜索服务`)**, save the search connection using the two tokens from `.env.local`. Add a DeepSeek service or a GPT search service that reuses the site's ChatGPT connection.
 4. In **Character Management (`角色管理`)**, create a character: bind a listed model, enable `nekowhale` / `nekowhale-gpt` sticker packs, optionally assign a search service, upload an avatar and artwork, and set the default character.
 5. Return to `http://127.0.0.1:10000/`, register a chat account, and start a conversation.

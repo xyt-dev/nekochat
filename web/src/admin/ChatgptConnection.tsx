@@ -1,90 +1,208 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { errorMessage, type AdminApi, type ChatgptStatus } from "./api";
+import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js";
+import type { AdminApi } from "./api";
+import { accountRows, createChatgptConnection, type ChatgptFlow } from "./chatgptAuth";
+import "./chatgpt-auth.css";
 
-export function ChatgptConnection(props: { api: AdminApi; onChanged: () => Promise<void> }) {
-  const [status, setStatus] = createSignal<ChatgptStatus | null>(null);
-  const [selected, setSelected] = createSignal("");
-  const [authorizationUrl, setAuthorizationUrl] = createSignal("");
-  const [redirect, setRedirect] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
-  const [welcome, setWelcome] = createSignal(false);
-  const activeAccount = () => status()?.accounts.find((account) => account.client_id === status()?.active_client_id);
-  const selectedIsActive = () => !!status()?.connected && selected() === status()?.active_client_id;
-  const selectedAccount = () => status()?.accounts.find((account) => account.client_id === selected());
-  let disposed = false;
-  let polling = false;
-  let statusVersion = 0;
-  async function update(next: ChatgptStatus) {
-    if (disposed) return;
-    const previous = status();
-    const changed = previous?.connected !== next.connected || previous?.active_client_id !== next.active_client_id;
-    if (!previous || previous.active_client_id !== next.active_client_id || selected() && !next.accounts.some((account) => account.client_id === selected())) {
-      setSelected(next.active_client_id ?? "");
-    }
-    setStatus(next); setWelcome(next.welcome_required);
-    if (!next.pending) setAuthorizationUrl("");
-    if (changed) await props.onChanged();
-  }
-  async function refresh(force = false) {
-    if (disposed || !force && (polling || busy())) return;
-    const version = ++statusVersion;
-    polling = true;
-    try { const next = await props.api.chatgptStatus(); if (!disposed && version === statusVersion) await update(next); }
-    catch (failure) { if (!disposed && version === statusVersion) setError(errorMessage(failure)); }
-    finally { if (version === statusVersion) polling = false; }
-  }
-  async function action(run: () => Promise<ChatgptStatus | void>) {
-    if (busy() || disposed) return;
-    statusVersion++;
-    setBusy(true); setError("");
-    try { const next = await run(); if (disposed) { await props.onChanged(); return; } if (next) await update(next); else await refresh(true); }
-    catch (failure) { if (!disposed) setError(errorMessage(failure)); }
-    finally { polling = false; setBusy(false); }
-  }
-  async function begin() {
-    if (busy() || disposed || !status() || status()?.pending) return;
-    // Open synchronously in the click handler; the fallback link remains available if blocked.
-    const popup = window.open("about:blank", "_blank");
-    if (popup) popup.opener = null;
-    statusVersion++;
-    setBusy(true); setError("");
-    try {
-      const authorization = await props.api.chatgptStart(selected() || null);
-      if (disposed) { popup?.close(); return; }
-      const url = new URL(authorization.authorization_url);
-      if (url.origin !== "https://auth.openai.com" || url.pathname !== "/api/accounts/authorize") throw new Error("服务器返回了不受信任的授权地址");
-      setAuthorizationUrl(url.href);
-      if (popup) popup.location.replace(url.href);
-      await refresh(true);
-    } catch (failure) { popup?.close(); setError(errorMessage(failure)); }
-    finally { polling = false; setBusy(false); }
-  }
-  onMount(() => {
-    void refresh();
-    const timer = window.setInterval(() => { if (status()?.pending || authorizationUrl()) void refresh(); }, 1500);
-    onCleanup(() => { disposed = true; window.clearInterval(timer); });
+const usageUrl = "https://chatgpt.com/settings/usage";
+const accountState = {
+  active: "正在使用",
+  identity: "当前账号 · 仅登录",
+  saved: "已保存会话",
+  reauthorize: "需重新授权",
+};
+
+function Authorization(props: { flow: ChatgptFlow }) {
+  const flow = props.flow;
+  return (
+    <form
+      class="admin-editor chatgpt-auth-flow"
+      data-dirty={!!flow.redirect() || !!flow.attempt()?.href}
+      aria-busy={!!flow.busy()}
+      autocomplete="off"
+      onSubmit={(event) => { event.preventDefault(); void flow.finish(); }}
+    >
+      <Show when={flow.attempt()} keyed fallback={
+        <div class="chatgpt-auth-start">
+          <button
+            type="button" classList={{ primary: !flow.status()?.accounts.length }} disabled={!flow.status() || !!flow.busy()}
+            onClick={() => void flow.begin()}
+          >
+            {flow.busy() === "start" ? "正在准备授权…" : "添加 ChatGPT 账号"}
+          </button>
+          <span class="admin-note">{flow.status()?.accounts.length ? "已有账号请在下方重新授权，无需重复添加。" : "连接个人账号或工作区，使用 ChatGPT 套餐额度。"}</span>
+        </div>
+      }>
+        {(attempt) => (
+          <section class="chatgpt-auth-steps" aria-labelledby="chatgpt-authorization-title">
+            <div class="chatgpt-auth-heading">
+              <h3
+                id="chatgpt-authorization-title" tabindex="-1"
+                ref={(title) => queueMicrotask(() => title.isConnected && title.focus())}
+              >
+                {attempt.accountName ? `重新授权 · ${attempt.accountName}` : "等待 ChatGPT 授权"}
+              </h3>
+              <span class="admin-note">
+                {new Date(attempt.expiresAt * 1000).toLocaleTimeString("zh-CN")} 前有效
+              </span>
+            </div>
+            <p>1. 在新标签页登录 OpenAI，允许使用 ChatGPT 套餐。请保留本页。</p>
+            <Show when={attempt.href} fallback={
+              <p class="admin-note">请回到已打开的 OpenAI 标签页继续。若已关闭，请取消本次授权后重新开始。</p>
+            }>
+              <a class="primary chatgpt-auth-link" href={attempt.href} target="_blank" rel="noopener noreferrer">
+                Continue with ChatGPT
+              </a>
+            </Show>
+            <div class="chatgpt-auth-remote">
+              <strong>2. 登录后显示“无法连接 127.0.0.1”？</strong>
+              <p>这是浏览器所在电脑的地址。无需刷新错误页，复制地址栏里的完整网址，回到这里粘贴即可。</p>
+              <Show when={attempt.loopback !== false}>
+                <p class="admin-note">在服务器本机登录或已转发端口时会自动完成，不用粘贴。</p>
+              </Show>
+            </div>
+            <label for="chatgpt-final-url">完整回调网址</label>
+            <input
+              id="chatgpt-final-url" type="password" autocomplete="off" spellcheck={false}
+              autocapitalize="off" required aria-describedby="chatgpt-url-security"
+              value={flow.redirect()} disabled={!!flow.busy()}
+              onInput={(event) => flow.setRedirect(event.currentTarget.value)}
+            />
+            <p class="admin-note" id="chatgpt-url-security">复制包括问号后所有参数的最终网址。仅在此处粘贴，不要分享、截图或记录。</p>
+            <div class="admin-actions">
+              <button type="submit" class="primary" disabled={!!flow.busy() || !flow.redirect().trim()}>
+                {flow.busy() === "callback" ? "正在验证…" : "完成授权"}
+              </button>
+              <button
+                type="button" disabled={!!flow.busy() && flow.busy() !== "callback"}
+                onClick={() => void flow.cancel()}
+              >
+                {flow.busy() === "cancel" ? "正在取消…" : "取消授权"}
+              </button>
+            </div>
+            <Show when={attempt.loopback && attempt.port}>
+              <details class="chatgpt-auth-forward">
+                <summary>可选：通过 SSH 自动回调</summary>
+                <p>在浏览器所在设备上，登录 OpenAI 前先连接服务器。将以下参数放在 ssh 命令与服务器地址之间：</p>
+                <code> -N -o ExitOnForwardFailure=yes -L 127.0.0.1:{attempt.port}:127.0.0.1:{attempt.port}</code>
+                <p>保持连接直到授权结束。本次端口为 {attempt.port}，无需向公网开放。若端口被占用，直接使用上方粘贴方式。</p>
+              </details>
+            </Show>
+          </section>
+        )}
+      </Show>
+      <Show when={flow.notice()}>{(message) => <p role="status" class="admin-note">{message()}</p>}</Show>
+      <Show when={flow.refreshError()}>{(message) => <p role="alert" class="admin-error">{message()}</p>}</Show>
+      <Show when={flow.error()}>{(message) => <p role="alert" class="admin-error">{message()}</p>}</Show>
+    </form>
+  );
+}
+
+function Welcome(props: { flow: ChatgptFlow }) {
+  const flow = props.flow;
+  return (
+    <dialog
+      class="chatgpt-auth-welcome" aria-labelledby="chatgpt-welcome-title"
+      ref={(dialog) => queueMicrotask(() => { if (dialog.isConnected && !dialog.open) dialog.showModal(); })}
+      onCancel={(event) => { event.preventDefault(); void flow.acknowledge(); }}
+    >
+      <div class="admin-card">
+        <h2 id="chatgpt-welcome-title">You're using your ChatGPT plan</h2>
+        <p>此服务器上绑定 ChatGPT 订阅的角色会使用你的 ChatGPT 套餐或 credits，费用与应用和 API key 分开。</p>
+        <p><a href={usageUrl} target="_blank" rel="noopener noreferrer">Manage usage · 管理用量和应用权限</a></p>
+        <Show when={flow.error()}>{(message) => <p role="alert" class="admin-error">{message()}</p>}</Show>
+        <button type="button" class="primary" autofocus disabled={!!flow.busy()} onClick={() => void flow.acknowledge()}>
+          Got it · 知道了
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+export function ChatgptConnection(props: { api: AdminApi }) {
+  const flow = createChatgptConnection(props.api);
+  const rows = createMemo(() => {
+    const status = flow.status();
+    return status ? accountRows(status) : [];
   });
-  return <section class="admin-card" aria-labelledby="chatgpt-connection-title" aria-busy={busy()}>
-    <h3 id="chatgpt-connection-title">连接官方ChatGPT账号（订阅）</h3>
-    <p class="admin-note">通过 OpenAI 官方 Sign in with ChatGPT 授权，使用账号允许的 ChatGPT 订阅或 credits；与 API key 计费分开。只有管理员可以连接，凭证仅保存在本服务器，不发送给浏览器。不自动修改现有角色或默认角色设置。</p>
-    <p role="status">{status() ? status()!.connected ? "已连接 · 使用 ChatGPT 订阅" : "尚未连接可用的 ChatGPT 账号" : "正在读取连接状态…"} <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage · 管理 ChatGPT 用量</a></p>
-    <p class="admin-note" aria-live="polite">当前使用账号：<strong>{status() ? status()!.connected ? activeAccount()?.label ?? status()!.active_client_id ?? "账号信息暂不可用" : "无（尚未连接）" : "正在读取…"}</strong></p>
-    <label>ChatGPT 账号 / 工作区<select name="chatgpt-account" value={selected()} disabled={busy() || !status()} onChange={(event) => setSelected(event.currentTarget.value)}><option value="" selected={selected() === ""}>添加新的账号 / 工作区</option><For each={status()?.accounts ?? []}>{(account) => <option value={account.client_id} selected={selected() === account.client_id}>{account.label}{account.client_id === status()?.active_client_id && status()?.connected ? "（正在使用）" : account.connected ? "（已保存会话）" : "（需重新授权）"}</option>}</For></select></label>
-    <p class="admin-note">订阅请求固定使用当前账号。选择其他已保存账号后，点击「切换至此账号」才会用于后续请求。</p>
-    <div class="admin-actions"><button type="button" class="primary" disabled={busy() || !status() || !!status()?.pending} onClick={() => void begin()}>Continue with ChatGPT</button><Show when={selected() && status()?.accounts.some((account) => account.client_id === selected() && account.connected)}><button type="button" disabled={busy() || selectedIsActive()} onClick={() => void action(() => props.api.chatgptSelect(selected()))}>{selectedIsActive() ? "正在使用此账号" : "切换至此账号"}</button></Show><Show when={status()?.connected}><button type="button" disabled={busy()} onClick={() => void action(() => props.api.chatgptLogout())}>退出当前账号</button></Show><button type="button" disabled={busy()} onClick={() => void refresh()}>刷新状态</button></div>
-    <Show when={selectedAccount() && !selectedAccount()!.connected}>
-      <div class="admin-actions"><button type="button" class="admin-account-remove" disabled={busy() || !!status()?.pending} onClick={() => void action(() => props.api.chatgptRemove(selected()))}>移除本地记录</button></div>
-      <p class="admin-note">仅移除所选已退出账号的本地记录，保留其他账号。OpenAI 侧的应用不会随之删除，请到 <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">ChatGPT 设置</a>管理授权；以后重新添加此账号可能创建新的应用注册。</p>
-    </Show>
-    <Show when={status()?.pending || authorizationUrl()}><div class="admin-oauth-pending">
-      <p>请在 OpenAI 页面完成授权。本次授权十分钟后失效；返回地址仅绑定本服务器的安全环回监听器。</p>
-      <Show when={authorizationUrl()}><p><a href={authorizationUrl()} target="_blank" rel="noopener noreferrer">重新打开本次官方授权页面</a></p></Show>
-      <p class="admin-note">远程服务器：浏览器的 127.0.0.1 回调可能无法打开。请复制地址栏中完整的最终回调 URL（包含 code、state、client_id），粘贴到下方；不要分享或截图此 URL。也可使用 SSH 转发本次回调端口。</p>
-      <form onSubmit={(event) => { event.preventDefault(); const value = redirect(); void action(async () => { const next = await props.api.chatgptCallback(value); setRedirect(""); return next; }); }}><label>完整回调 URL<input name="chatgpt-redirect-url" type="url" autocomplete="off" spellcheck={false} value={redirect()} onInput={(event) => setRedirect(event.currentTarget.value)} required placeholder="http://127.0.0.1:…/auth/callback?…" disabled={busy()} /></label><div class="admin-actions"><button type="submit" disabled={busy() || !redirect().trim()}>完成授权</button><button type="button" disabled={busy()} onClick={() => void action(async () => { await props.api.chatgptCancel(); setRedirect(""); setAuthorizationUrl(""); })}>取消授权</button></div></form>
-    </div></Show>
-    <Show when={error() || status()?.error}><p class="admin-error" role="alert">{error() || status()?.error} <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">管理 ChatGPT 用量和应用权限</a></p></Show>
-    <p class="admin-note">订阅余额、剩余额度与金钱成本未提供时为未知，不代表 0 或免费。连接后请刷新实际账号模型目录，再上架和绑定角色。达到订阅限额时不会自动改用 API key。</p>
-    <Show when={welcome()}><dialog class="admin-chatgpt-welcome" ref={(dialog) => queueMicrotask(() => { if (dialog.isConnected && !dialog.open) dialog.showModal(); })} aria-labelledby="chatgpt-welcome-title" onCancel={(event) => { event.preventDefault(); void action(async () => { await props.api.chatgptAcknowledge(); setWelcome(false); }); }}><div class="admin-card"><h3 id="chatgpt-welcome-title">You're using your ChatGPT plan</h3><p>此服务器中绑定 ChatGPT 订阅的角色会使用您账号的 ChatGPT plan 或 credits，与应用自身或 API key 的费用分开。您可以在 ChatGPT 设置中管理用量和应用权限。</p><p><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a></p><button type="button" class="primary" autofocus disabled={busy()} onClick={() => void action(async () => { await props.api.chatgptAcknowledge(); setWelcome(false); })}>Got it · 知道了</button></div></dialog></Show>
-  </section>;
+  const summary = createMemo(() => {
+    if (!flow.status()) return flow.refreshError() ? "账号状态未知" : "正在读取账号…";
+    if (flow.status()?.connected) return "套餐已授权，后续订阅请求使用当前账号。";
+    if (rows().some((row) => row.kind === "identity")) return "仅完成身份登录。请重新授权并允许使用 ChatGPT 套餐用量。";
+    return "尚未连接可用的 ChatGPT 套餐。";
+  });
+  const locked = () => !!flow.busy() || !!flow.attempt();
+
+  onMount(() => { void flow.refresh(); });
+  onCleanup(flow.dispose);
+  createEffect(() => {
+    const attempt = flow.attempt();
+    if (!attempt) return;
+    const poll = () => { void flow.poll(); };
+    const interval = window.setInterval(poll, 1500);
+    window.addEventListener("focus", poll);
+    onCleanup(() => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", poll);
+    });
+  });
+
+  return (
+    <section class="admin-card chatgpt-auth" aria-labelledby="chatgpt-accounts-title">
+      <header class="admin-section-heading">
+        <div>
+          <h2 id="chatgpt-accounts-title">ChatGPT 订阅</h2>
+          <p role="status">{summary()}</p>
+        </div>
+        <button type="button" disabled={flow.refreshing() || !!flow.busy()} onClick={() => void flow.refresh()}>
+          刷新状态
+        </button>
+      </header>
+      <Authorization flow={flow} />
+      <Show when={rows().length}>
+        <ul class="chatgpt-auth-accounts">
+          <For each={rows()}>{(row) => (
+            <li>
+              <div class="chatgpt-auth-name">
+                <strong>{row.name}</strong>
+                <span class={row.kind === "active" ? "admin-badge" : "admin-note"}>{accountState[row.kind]}</span>
+              </div>
+              <div class="admin-actions" role="group" aria-label={row.name}>
+                <Show when={row.kind === "saved"}>
+                  <button type="button" disabled={locked()} onClick={() => void flow.select(row.id)}>切换至此账号</button>
+                </Show>
+                <button type="button" classList={{ primary: row.kind === "reauthorize" || row.kind === "identity" }}
+                  disabled={locked()} onClick={() => void flow.begin(row)}>重新授权</button>
+                <Show when={row.kind === "active" || row.kind === "identity"}>
+                  <button type="button" disabled={locked()} onClick={() => {
+                    if (window.confirm(`退出「${row.name}」？会话将被清除，保留本地注册记录以便重新授权。`)) void flow.logout(row.id);
+                  }}>退出当前账号</button>
+                </Show>
+                <Show when={row.kind === "reauthorize"}>
+                  <button type="button" class="danger" disabled={locked()} onClick={() => {
+                    if (window.confirm(`移除「${row.name}」的本地记录？不会删除 OpenAI 侧的应用，重新添加可能会创建新的应用注册。`)) void flow.remove(row.id);
+                  }}>移除本地记录</button>
+                </Show>
+              </div>
+            </li>
+          )}</For>
+        </ul>
+      </Show>
+      <div class="chatgpt-auth-usage">
+        <p>订阅请求使用账号允许的 ChatGPT 套餐或 credits，和 API key 分开计费。</p>
+        <a href={usageUrl} target="_blank" rel="noopener noreferrer">Manage usage · 管理用量和应用权限</a>
+        <Show when={flow.status()?.connected}>
+          <p>接下来到<a href="#models">模型库</a>刷新此账号的模型目录，上架模型后再绑定角色。</p>
+        </Show>
+        <details>
+          <summary>用量、授权与本地记录</summary>
+          <p>未提供的余额、额度和费用均为未知，不代表免费。达到订阅限额时不会自动改用 API key。</p>
+          <p>只有管理员能连接。授权凭证仅保存在本服务器，不会自动更改已有角色或默认角色。</p>
+          <p>已保存的会话须先切换再退出，之后可移除本地记录。移除不会删除 OpenAI 侧的应用，请在 ChatGPT 设置中管理权限。</p>
+        </details>
+      </div>
+      <Show when={flow.status()?.connected && flow.status()?.welcome_required}>
+        <Welcome flow={flow} />
+      </Show>
+    </section>
+  );
 }

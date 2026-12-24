@@ -1,112 +1,210 @@
-import { createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createEffect, createSignal, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { render } from "solid-js/web";
-import { allThemes, applyTheme, loadCustomThemes, themeId } from "../themes";
-import { createAdminApi, errorMessage, type AdminApi, type Character, type ListedModel, type Provider, type ResourcePack, type Settings } from "./api";
-import { Models, Roles } from "./Management";
+import "./admin.css";
+import { loadCustomThemes } from "../themes";
+import { createAdminApi, errorMessage, type AdminApi } from "./api";
+import { createCatalog, type CatalogPage } from "./catalog";
+import { activePage, Brand, catalogPage, Navigation, pageTitle, ThemeSelect, type Page } from "./Navigation";
+import { ChatgptConnection } from "./ChatgptConnection";
+import { Models, Providers } from "./Management";
+import { Roles } from "./Roles";
 import { Monitor } from "./Monitor";
 import { ResourcePacks } from "./ResourcePacks";
 import { Users } from "./Users";
 import { SearchServices } from "./SearchServices";
-import "./admin.css";
 
-function ThemeSelect() {
-  return <label class="admin-theme">主题<select aria-label="主题" value={themeId()} onChange={(event) => { const theme = allThemes().find((item) => item.id === event.currentTarget.value); if (theme) applyTheme(theme); }}><For each={allThemes()}>{(theme) => <option value={theme.id}>{theme.group} · {theme.name}</option>}</For></select></label>;
-}
-
-function Dashboard(props: { api: AdminApi; providers: Provider[] }) {
-  const [tab, setTab] = createSignal("monitor");
-  const [providers, setProviders] = createSignal(props.providers);
-  const [characters, setCharacters] = createSignal<Character[]>([]);
-  const [models, setModels] = createSignal<ListedModel[]>([]);
-  const [packs, setPacks] = createSignal<ResourcePack[]>([]);
-  const [settings, setSettings] = createSignal<Settings>({ default_character_id: null });
-  const [ready, setReady] = createSignal(false);
-  const [error, setError] = createSignal("");
-  const [loading, setLoading] = createSignal(false);
-  let reloadVersion = 0;
-  let disposed = false;
-  onCleanup(() => { disposed = true; reloadVersion++; });
-  async function reload() {
-    if (disposed) return;
-    const version = ++reloadVersion;
-    const [nextCharacters, nextModels, nextSettings, nextPacks, nextProviders] = await Promise.all([props.api.characters(), props.api.models(), props.api.settings(), props.api.resourcePacks(), props.api.providers()]);
-    if (disposed || version !== reloadVersion) return;
-    setCharacters(nextCharacters); setModels(nextModels); setSettings(nextSettings); setPacks(nextPacks); setProviders(nextProviders); setReady(true);
-  }
-  async function afterCatalogCommit(message: string, committedSettings?: Settings) {
-    if (disposed) return;
-    if (committedSettings) {
-      reloadVersion++;
-      setSettings(committedSettings);
-    }
-    setError("");
-    try { await reload(); }
-    catch (failure) { if (!disposed) setError(`${message}，但列表刷新失败：${errorMessage(failure)}`); }
-  }
-  async function initialize() {
-    if (loading() || disposed) return;
-    setError(""); setLoading(true);
-    try { await reload(); } catch (error) { setError(errorMessage(error)); } finally { setLoading(false); }
-  }
-  onMount(() => void initialize());
+function CatalogView(props: { page: CatalogPage; api: AdminApi }) {
+  const catalog = createCatalog(props.api, props.page);
+  onMount(catalog.reload);
   return <>
-    <nav class="admin-nav" aria-label="管理功能"><For each={[["monitor", "用量监控"], ["users", "用户管理"], ["models", "模型管理"], ["roles", "角色管理"], ["search", "搜索服务"], ["resources", "资源包"]]}>{([key, label]) => <button type="button" aria-current={tab() === key ? "page" : undefined} classList={{ active: tab() === key }} onClick={() => setTab(key)}>{label}</button>}</For></nav>
-    <main class="admin-main"><Show when={error()}><div class="admin-error" role="alert">{error()} <button type="button" disabled={loading()} onClick={() => void initialize()}>重试加载配置</button></div></Show>
-      <Switch>
-        <Match when={tab() === "monitor"}><Monitor api={props.api} /></Match>
-        <Match when={tab() === "users"}><Users api={props.api} /></Match>
-        <Match when={tab() === "search"}><SearchServices api={props.api} /></Match>
-        <Match when={tab() !== "monitor" && tab() !== "users" && tab() !== "search"}>
-          <Show when={ready()} fallback={<p role="status">{loading() ? "正在加载管理配置…" : "配置加载失败，请重试。"}</p>}>
-            <Switch>
-              <Match when={tab() === "models"}><Models api={props.api} providers={providers()} models={models()} characters={characters()} packs={packs()} settings={settings()} reload={reload} onCommitted={afterCatalogCommit} /></Match>
-              <Match when={tab() === "roles"}><Roles api={props.api} providers={providers()} models={models()} characters={characters()} packs={packs()} settings={settings()} reload={reload} onCommitted={afterCatalogCommit} /></Match>
-              <Match when={tab() === "resources"}><ResourcePacks packs={packs()} /></Match>
-            </Switch>
-          </Show>
-        </Match>
-      </Switch>
-    </main>
+    <Show when={catalog.error()}>
+      <div class="admin-error admin-actions" role="alert">
+        <span>{catalog.error()}</span>
+        <button type="button" disabled={catalog.loading()} onClick={catalog.reload}>重新读取</button>
+      </div>
+    </Show>
+    <Show when={catalog.data()} fallback={<Show when={catalog.loading()}><p role="status">读取配置中…</p></Show>}>
+      {(data) => {
+        const view = { api: props.api, onCommitted: catalog.onCommitted };
+        return <div inert={!!catalog.error()}>
+          <Switch>
+            <Match when={props.page === "providers"}><Providers {...view} {...data()} /></Match>
+            <Match when={props.page === "models"}><Models {...view} {...data()} /></Match>
+            <Match when={props.page === "roles"}><Roles {...view} {...data()} /></Match>
+            <Match when={props.page === "resources"}><ResourcePacks packs={data().packs} /></Match>
+          </Switch>
+        </div>;
+      }}
+    </Show>
   </>;
 }
 
+function Dashboard(props: { api: AdminApi }) {
+  const [page, setPage] = createSignal(activePage());
+  const [warning, setWarning] = createSignal("");
+  let main!: HTMLElement;
+  let heading!: HTMLHeadingElement;
+  const saving = () => main.querySelector('.admin-editor[aria-busy="true"], .admin-editor [aria-busy="true"], [data-saving="true"]');
+  const dirty = () => main.querySelector('[data-dirty="true"]');
+
+  let position: number = history.state?.adminPosition ?? 0;
+  function canLeave() {
+    if (saving()) {
+      setWarning("正在提交更改，请完成后再切换页面。");
+      return false;
+    }
+    return !dirty() || window.confirm("有未保存的更改，确定放弃并离开吗？");
+  }
+  function show(next: Page) {
+    setWarning("");
+    setPage(next);
+    window.scrollTo(0, 0);
+    heading.focus({ preventScroll: true });
+  }
+  function followLink(event: MouseEvent) {
+    if (event.defaultPrevented || event.button || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    const link = event.target instanceof Element && event.target.closest<HTMLAnchorElement>('a[href^="#"]');
+    if (!link || link.target) return;
+    event.preventDefault();
+    const next = activePage(link.hash);
+    if (next === page() || !canLeave()) return;
+    history.pushState({ adminPosition: ++position }, "", link.hash);
+    show(next);
+  }
+  function traverse() {
+    const next = activePage();
+    const destination = history.state?.adminPosition ?? position + 1;
+    if (next !== page() && !canLeave()) {
+      // Undo the traversal, not the destination entry. Back must still work after a refusal.
+      history.go(position - destination);
+      return;
+    }
+    position = destination;
+    if (history.state?.adminPosition == null) history.replaceState({ adminPosition: position }, "");
+    if (next !== page()) show(next);
+  }
+  function beforeUnload(event: BeforeUnloadEvent) {
+    if (saving() || dirty()) event.preventDefault();
+  }
+  createEffect(() => { document.title = `${pageTitle(page())} · nekochat 管理`; });
+  onMount(() => {
+    history.replaceState({ ...history.state, adminPosition: position }, "");
+    window.addEventListener("popstate", traverse);
+    window.addEventListener("beforeunload", beforeUnload);
+    onCleanup(() => {
+      window.removeEventListener("popstate", traverse);
+      window.removeEventListener("beforeunload", beforeUnload);
+    });
+  });
+  return <div class="admin-shell" onClick={followLink}>
+    <Navigation page={page()} />
+    <main class="admin-main" ref={main}>
+      <h1 ref={heading} tabindex="-1">{pageTitle(page())}</h1>
+      <Show when={warning()}>
+        <div role="status" class="admin-notice admin-actions">
+          {warning()}<button type="button" onClick={() => setWarning("")}>知道了</button>
+        </div>
+      </Show>
+      <Switch>
+        <Match when={page() === "monitor"}><Monitor api={props.api} /></Match>
+        <Match when={page() === "accounts"}><ChatgptConnection api={props.api} /></Match>
+        <Match when={page() === "users"}><Users api={props.api} /></Match>
+        <Match when={page() === "search"}><SearchServices api={props.api} /></Match>
+        <Match when={catalogPage(page())} keyed>{(key) => <CatalogView api={props.api} page={key} />}</Match>
+      </Switch>
+    </main>
+  </div>;
+}
+
+type Session = "checking" | "login" | "disabled" | "ready" | "error";
+
 function AdminApp() {
-  const [state, setState] = createSignal<"checking" | "login" | "disabled" | "ready" | "error">("checking");
-  const [providers, setProviders] = createSignal<Provider[]>([]);
-  const [password, setPassword] = createSignal("");
+  const [session, setSession] = createSignal<Session>("checking");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
-  const api = createAdminApi((status) => {
-    setProviders([]); setPassword(""); setError(""); setState(status === 404 ? "disabled" : "login");
-  });
+  let password!: HTMLInputElement;
+  // Requests from a previous dashboard must not close a newer admin session.
+  function sessionApi() {
+    const instance = createAdminApi((status) => {
+      if (instance !== api) return;
+      setError("");
+      setSession(status === 404 ? "disabled" : "login");
+    });
+    return instance;
+  }
+  let api: AdminApi = sessionApi();
+
   async function checkSession() {
+    setSession("checking");
     setError("");
-    try { const items = await api.providers(); setProviders(items); setState("ready"); }
-    catch (error) { if (state() !== "login" && state() !== "disabled") { setError(errorMessage(error)); setState("error"); } }
+    try {
+      await api.providers();
+      setSession("ready");
+    } catch (failure) {
+      if (session() !== "checking") return;
+      setError(errorMessage(failure));
+      setSession("error");
+    }
   }
   async function login(event: SubmitEvent) {
     event.preventDefault();
     if (busy()) return;
-    setBusy(true); setError("");
-    const submitted = password(); setPassword("");
-    try { await api.session(submitted); await checkSession(); }
-    catch (error) { setError(errorMessage(error)); }
-    finally { setBusy(false); }
+    setBusy(true);
+    setError("");
+    api = sessionApi();
+    const submitted = password.value;
+    password.value = "";
+    try {
+      await api.session(submitted);
+      setSession("ready");
+    } catch (failure) {
+      if (session() === "login") setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+      if (session() === "login") password.focus();
+    }
   }
+  createEffect(() => { if (session() !== "ready") document.title = "nekochat · 管理"; });
   onMount(() => {
-    document.title = "nekochat · 管理";
     void checkSession();
-    // A custom-theme lookup must not trigger the ordinary chat access-password queue.
-    void loadCustomThemes(async () => { const response = await fetch("/api/themes", { credentials: "same-origin" }); if (!response.ok) throw new Error("主题列表不可用"); return await response.json(); });
+    // Fetch independently of the ordinary chat access-password queue.
+    void loadCustomThemes(async () => {
+      const response = await fetch("/api/themes", { credentials: "same-origin" });
+      if (!response.ok) throw new Error("主题列表不可用");
+      return response.json();
+    });
   });
-  return <div class="admin-app"><header class="admin-header"><a href="/" class="admin-brand">nekochat <span>管理</span></a><div class="admin-actions"><a href="/">返回聊天</a><ThemeSelect /></div></header>
-    <Switch><Match when={state() === "ready"}><Dashboard api={api} providers={providers()} /></Match>
-      <Match when={state() === "login"}><main class="admin-gate"><h1>管理登录</h1><p class="admin-note">使用独立管理密码。此页面不会请求普通聊天访问口令，也不会保存管理密码。</p><form onSubmit={(event) => void login(event)}><label>管理密码<input name="admin-password" type="password" autocomplete="current-password" required value={password()} onInput={(event) => setPassword(event.currentTarget.value)} autofocus disabled={busy()} /></label><Show when={error()}><p role="alert" class="admin-error">{error()}</p></Show><button type="submit" class="primary" disabled={busy()}>{busy() ? "登录中…" : "登录管理端"}</button></form></main></Match>
-      <Match when={state() === "disabled"}><main class="admin-gate"><h1>管理端未启用</h1><p>管理 API 返回 404。请在服务器配置中设置独立的 <code>admin_password</code>，然后重启服务。</p><p class="admin-note">管理端始终需要管理密码；普通聊天访问密码不能代替。此页面不提供配置凭证编辑。</p><button type="button" onClick={() => { setState("checking"); void checkSession(); }}>重新检查</button></main></Match>
-      <Match when={state() === "error"}><main class="admin-gate"><h1>无法连接管理端</h1><p role="alert" class="admin-error">{error()}</p><button type="button" onClick={() => { setState("checking"); void checkSession(); }}>重试</button></main></Match>
-      <Match when={state() === "checking"}><main class="admin-gate" role="status">正在检查管理会话…</main></Match>
-    </Switch>
+  return <div class="admin-app">
+    <Show when={session() === "ready"} fallback={
+      <div class="admin-entrance">
+        <header><a href="/">返回聊天</a><ThemeSelect /></header>
+        <main class="admin-gate">
+          <Brand />
+          <Switch>
+            <Match when={session() === "checking"}><p role="status">正在检查管理会话…</p></Match>
+            <Match when={session() === "login"}>
+              <h1>登录管理中心</h1>
+              <p class="admin-note">使用独立管理密码，不是聊天账号密码。</p>
+              <form onSubmit={login}>
+                <label>管理密码
+                  <input ref={password} name="admin-password" type="password" autocomplete="current-password" required autofocus disabled={busy()} />
+                </label>
+                <Show when={error()}><p class="admin-error" role="alert">{error()}</p></Show>
+                <button type="submit" class="primary" disabled={busy()}>{busy() ? "登录中…" : "登录"}</button>
+              </form>
+            </Match>
+            <Match when={session() === "disabled" || session() === "error"}>
+              <h1>{session() === "disabled" ? "管理端未启用" : "无法连接管理端"}</h1>
+              <p role="alert" class="admin-note">{error() || "请在服务器配置中设置独立的 admin_password，然后重启服务。"}</p>
+              <button type="button" onClick={checkSession}>重新检查</button>
+            </Match>
+          </Switch>
+        </main>
+      </div>
+    }><Dashboard api={api} /></Show>
   </div>;
 }
 
-export function mountAdmin(root: HTMLElement) { render(() => <AdminApp />, root); }
+export function mountAdmin(root: HTMLElement) {
+  render(() => <AdminApp />, root);
+}

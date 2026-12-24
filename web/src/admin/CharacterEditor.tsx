@@ -1,180 +1,442 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import type { BackgroundPosition } from "../api";
+import { createMemo, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js";
 import { BackgroundImage } from "../components/BackgroundImage";
 import { localImageUrl } from "../localImages";
-import { errorMessage, type AdminApi, type Character, type CharacterParameters, type CharacterRecipe, type ListedModel, type Provider, type ResourcePack, type SearchService } from "./api";
-import { PackPreview } from "./ResourcePacks";
+import { AdminError, errorMessage, type AdminApi, type Character, type CharacterRecipe, type ListedModel,
+  type Provider, type ResourcePack, type SearchService } from "./api";
 import { AvatarInput } from "./AvatarInput";
+import { PackPreview } from "./ResourcePacks";
+import {
+  bindingIssue, characterDraft, characterRecipe, clearConflicts, effortLevels, missingPacks, NUMBER_FIELDS,
+  parameterConflicts, supportsNumber, supportsStop, type CharacterDraft,
+} from "./characterDraft";
 
-const NUMBER_FIELDS = [
-  { key: "temperature", label: "Temperature", min: 0, max: 2, step: "any" },
-  { key: "top_p", label: "Top P", min: 0, max: 1, step: "any" },
-  { key: "max_output_tokens", label: "最大输出 token", min: 1, max: Number.MAX_SAFE_INTEGER, step: "1" },
-  { key: "seed", label: "Seed", min: Number.MIN_SAFE_INTEGER, max: Number.MAX_SAFE_INTEGER, step: "1" },
-  { key: "frequency_penalty", label: "Frequency penalty", min: -2, max: 2, step: "any" },
-  { key: "presence_penalty", label: "Presence penalty", min: -2, max: 2, step: "any" },
-] as const;
-type NumberKey = typeof NUMBER_FIELDS[number]["key"];
+interface DraftControls {
+  draft: CharacterDraft;
+  change: (patch: Partial<CharacterDraft>) => void;
+}
 
-export function CharacterEditor(props: {
-  api: AdminApi; initial: Character | null; models: ListedModel[]; providers: Provider[]; packs: ResourcePack[];
-  onSaved: () => Promise<void>; onCancel: () => void;
+function SearchBinding(props: {
+  api: AdminApi;
+  initial: string;
+  value: string;
+  onChange: (id: string) => void;
 }) {
-  const initial = props.initial;
-  const [name, setName] = createSignal(initial?.name ?? "");
-  const [displayName, setDisplayName] = createSignal(initial?.display_name ?? "");
-  const [prompt, setPrompt] = createSignal(initial?.system_prompt ?? "");
-  const [modelId, setModelId] = createSignal(initial?.model_id ?? "");
-  const [searchServiceId, setSearchServiceId] = createSignal(initial?.search_service_id ?? "");
-  const [searchServices, setSearchServices] = createSignal<SearchService[]>([]);
-  const [searchLoading, setSearchLoading] = createSignal(false);
-  const [searchError, setSearchError] = createSignal("");
-  const searchController = new AbortController();
-  const [enabled, setEnabled] = createSignal(initial?.enabled ?? true);
-  const [sort, setSort] = createSignal(String(initial?.sort ?? 0));
-  const [effort, setEffort] = createSignal(initial?.parameters.effort ?? "");
-  const [numbers, setNumbers] = createSignal<Record<NumberKey, string>>(Object.fromEntries(NUMBER_FIELDS.map(({ key }) => [key, initial?.parameters[key] == null ? "" : String(initial.parameters[key])])) as Record<NumberKey, string>);
-  const [stop, setStop] = createSignal(initial?.parameters.stop?.join("\n") ?? "");
-  const [background, setBackground] = createSignal(initial?.background?.url ?? "");
-  const [avatar, setAvatar] = createSignal(initial?.avatar ?? null);
-  const [opacity, setOpacity] = createSignal(initial?.background?.opacity ?? 0.15);
-  const [position, setPosition] = createSignal<BackgroundPosition>(initial?.background?.position ?? "center");
-  const [packs, setPacks] = createSignal(initial?.resource_packs ?? []);
-  const [identity, setIdentity] = createSignal<CharacterRecipe["sticker_identity"]>(initial?.sticker_identity ?? "neutral");
-  const [frequency, setFrequency] = createSignal<CharacterRecipe["sticker_frequency"]>(initial?.sticker_frequency ?? "often");
-  const [busy, setBusy] = createSignal(false);
+  const [services, setServices] = createSignal<SearchService[]>([]);
+  const [loading, setLoading] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
+  const controller = new AbortController();
+  const originalMissing = createMemo(() => props.initial && !services().some((item) => item.id === props.initial));
+  const current = createMemo(() => services().find((item) => item.id === props.value));
+
+  async function load() {
+    if (controller.signal.aborted || loading()) return;
+    setLoading(true);
+    setFailed(false);
+    try {
+      const result = await props.api.searchServices(controller.signal);
+      if (!controller.signal.aborted) setServices(result);
+    } catch {
+      if (!controller.signal.aborted) setFailed(true);
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
+  onMount(() => void load());
+  onCleanup(() => controller.abort());
+
+  return (
+    <div>
+      <label>
+        搜索服务
+        <select name="character-search-service" value={props.value} onChange={(event) => props.onChange(event.currentTarget.value)}>
+          <option value="" selected={!props.value}>不使用搜索</option>
+          <Show when={originalMissing()}>
+            <option value={props.initial} selected={props.value === props.initial}>保留原绑定 · {props.initial}</option>
+          </Show>
+          <For each={services()}>{(service) => (
+            <option
+              value={service.id} selected={props.value === service.id}
+              disabled={service.id !== props.initial && (!service.enabled || !service.connected)}
+            >
+              {service.name} · {service.kind === "deepseek" ? "DeepSeek" : "GPT"}
+              {!service.enabled ? "（已停用）" : !service.connected ? "（未授权）" : ""}
+            </option>
+          )}</For>
+        </select>
+      </label>
+      <Show when={loading()}><p class="admin-note" role="status">正在读取搜索服务…</p></Show>
+      <Show when={failed()}>
+        <div class="admin-actions">
+          <span class="admin-note" role="status">搜索目录暂不可用，仍可编辑角色。</span>
+          <button type="button" onClick={() => void load()}>重试读取</button>
+        </div>
+      </Show>
+      <Show when={!loading() && props.value && (!current()?.enabled || !current()?.connected)}>
+        <p class="admin-note">当前服务不可用或状态未知。选择「不使用搜索」才会解除绑定。</p>
+      </Show>
+    </div>
+  );
+}
+
+function GenerationOptions(props: DraftControls & { model: ListedModel | undefined }) {
+  const levels = createMemo(() => effortLevels(props.model));
+  const unsupportedEffort = () => !!props.draft.effort && !levels().includes(props.draft.effort);
+  const fields = createMemo(() => NUMBER_FIELDS.filter(({ key }) => supportsNumber(key, props.model)));
+  const stops = createMemo(() => props.draft.stop.length ? props.draft.stop : [""]);
+
+  return (
+    <details>
+      <summary>生成参数</summary>
+      <p class="admin-note">
+        留空使用模型默认值。
+        {props.model?.protocol === "chatgpt_responses" ? "ChatGPT 订阅只支持思考档位。"
+          : props.model?.protocol === "responses" ? "Responses 不支持随机种子、惩罚和停止序列。" : ""}
+      </p>
+      <div class="admin-form-grid">
+        <label>
+          思考档位
+          <select
+            name="character-effort" value={props.draft.effort} disabled={!levels().length && !unsupportedEffort()}
+            onChange={(event) => props.change({ effort: event.currentTarget.value })}
+          >
+            <option value="" selected={!props.draft.effort}>
+              模型默认{props.model?.reasoning.default ? `（${props.model.reasoning.default}）` : ""}
+            </option>
+            <Show when={unsupportedEffort()}>
+              <option value={props.draft.effort} selected disabled>{props.draft.effort}（不支持）</option>
+            </Show>
+            <For each={levels()}>{(level) => <option value={level} selected={props.draft.effort === level}>{level}</option>}</For>
+          </select>
+        </label>
+        <For each={fields()}>{(field) => (
+          <label>
+            {field.label}
+            <input
+              name={`character-${field.key}`} type="number" min={field.min} max={field.max} step={field.step}
+              value={props.draft[field.key]} onInput={(event) => props.change({ [field.key]: event.currentTarget.value })}
+            />
+          </label>
+        )}</For>
+      </div>
+      <Show when={supportsStop(props.model)}>
+        <p class="admin-note">最多 4 条停止序列。每栏一条，保留空格和换行。</p>
+        <Index each={stops()}>{(stop, index) => (
+          <label>
+            停止序列 {index + 1}
+            <textarea
+              name="character-stop" rows="2" value={stop()}
+              onInput={(event) => {
+                const values = stops().slice();
+                values[index] = event.currentTarget.value;
+                props.change({ stop: values });
+              }}
+            />
+          </label>
+        )}</Index>
+        <Show when={stops().length < 4}>
+          <button type="button" onClick={() => props.change({ stop: [...stops(), ""] })}>添加停止序列</button>
+        </Show>
+      </Show>
+    </details>
+  );
+}
+
+function Appearance(props: DraftControls & {
+  api: AdminApi;
+  disabled: boolean;
+  onUploading: (busy: boolean) => void;
+  onOpen: (element: HTMLDetailsElement) => void;
+}) {
   const [uploading, setUploading] = createSignal(false);
-  const [avatarUploading, setAvatarUploading] = createSignal(false);
   const [error, setError] = createSignal("");
   let disposed = false;
   onCleanup(() => { disposed = true; });
-  onCleanup(() => searchController.abort());
-  const selectedSearchService = createMemo(() => searchServices().find((service) => service.id === searchServiceId()));
-  async function loadSearchServices() {
-    if (disposed || searchLoading()) return;
-    setSearchLoading(true); setSearchError("");
-    try { const services = await props.api.searchServices(searchController.signal); if (!disposed) setSearchServices(services); }
-    catch (failure) { if (!disposed) setSearchError(errorMessage(failure)); }
-    finally { if (!disposed) setSearchLoading(false); }
-  }
-  onMount(() => void loadSearchServices());
-  const model = createMemo(() => props.models.find((item) => item.id === modelId()));
-  const nativeNumberFields = createMemo(() => NUMBER_FIELDS.filter((field) =>
-    model()?.protocol !== "chatgpt_responses" && (model()?.protocol !== "responses" || !["seed", "frequency_penalty", "presence_penalty"].includes(field.key))));
-  const missingPacks = createMemo(() => packs().filter((id) => !props.packs.some((pack) => pack.id === id)));
-  function bindModel(id: string) {
-    setModelId(id);
-    if (!props.models.find((item) => item.id === id)?.reasoning.levels.includes(effort())) setEffort("");
-    const protocol = props.models.find((item) => item.id === id)?.protocol;
-    if (protocol === "chatgpt_responses") {
-      setNumbers(Object.fromEntries(NUMBER_FIELDS.map(({ key }) => [key, ""])) as Record<NumberKey, string>); setStop("");
-    } else if (protocol === "responses") {
-      setNumbers((current) => ({ ...current, seed: "", frequency_penalty: "", presence_penalty: "" })); setStop("");
+
+  async function upload(file: File) {
+    if (disposed || props.disabled) return;
+    if (!["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"].includes(file.type) ||
+        !file.size || file.size > 5 * 1024 * 1024) {
+      setError("请选择不超过 5 MiB 的 PNG、JPEG、WebP、GIF 或 AVIF 图片");
+      return;
+    }
+    setError("");
+    setUploading(true);
+    props.onUploading(true);
+    try {
+      const result = await props.api.uploadBackground(file);
+      if (disposed) return;
+      const url = localImageUrl(result.url);
+      if (url?.startsWith("/api/backgrounds/")) props.change({ background: url });
+      else setError("未收到有效的本站背景，请重新上传");
+    } catch {
+      if (!disposed) setError("背景上传失败，请检查图片后重试");
+    } finally {
+      if (!disposed) {
+        setUploading(false);
+        props.onUploading(false);
+      }
     }
   }
-  async function upload(file: File) {
-    if (busy() || uploading() || avatarUploading() || disposed) return;
-    setError(""); setUploading(true);
-    try {
-      if (!["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"].includes(file.type)) throw new Error("仅支持 PNG、JPEG、WebP、GIF、AVIF 图片");
-      if (file.size > 5 * 1024 * 1024) throw new Error("背景图片不能超过 5 MiB");
-      const result = await props.api.uploadBackground(file);
-      const url = localImageUrl(result.url);
-      if (!url) throw new Error("服务器返回了无效的本地背景地址");
-      if (!disposed) setBackground(url);
-    } catch (error) { setError(errorMessage(error)); }
-    finally { setUploading(false); }
+
+  return (
+    <details ref={(element) => props.onOpen(element)}>
+      <summary>头像与背景</summary>
+      <AvatarInput
+        api={props.api} name="character-avatar" value={props.draft.avatar} disabled={props.disabled}
+        onChange={(avatar) => props.change({ avatar })} onUploading={props.onUploading}
+      />
+      <label>
+        上传背景
+        <input
+          type="file" name="character-background" accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) void upload(file);
+          }}
+        />
+      </label>
+      <p class="admin-note">PNG、JPEG、WebP、GIF 或 AVIF，最大 5 MiB。也可从资源包选择背景。</p>
+      <Show when={uploading()}><p role="status">正在上传背景…</p></Show>
+      <Show when={error()}><p class="admin-error" role="alert">{error()}</p></Show>
+      <Show when={props.draft.background}>
+        <div class="admin-form-grid">
+          <label>
+            背景位置
+            <select
+              name="character-background-position" value={props.draft.position}
+              onChange={(event) => props.change({ position: event.currentTarget.value as CharacterDraft["position"] })}
+            >
+              <option value="center">居中</option>
+              <option value="right">偏右（手机居中）</option>
+            </select>
+          </label>
+          <label>
+            背景不透明度：{Math.round(props.draft.opacity * 100)}%
+            <input
+              name="character-background-opacity" type="range" min="0" max="1" step="0.01" value={props.draft.opacity}
+              onInput={(event) => props.change({ opacity: Number(event.currentTarget.value) })}
+            />
+          </label>
+        </div>
+        <div class="admin-background-preview">
+          <div class="admin-background-stage">
+            <BackgroundImage
+              background={{ url: props.draft.background, opacity: props.draft.opacity, position: props.draft.position }}
+              alt="角色背景预览"
+            />
+          </div>
+          <button type="button" onClick={() => {
+            props.change({ background: "", opacity: 0.15, position: "center" });
+            setError("");
+          }}>清除背景</button>
+        </div>
+      </Show>
+    </details>
+  );
+}
+
+function ResourceOptions(props: DraftControls & { packs: ResourcePack[]; onChooseBackground: (url: string) => void }) {
+  return (
+    <details>
+      <summary>资源包与表情 · 已授权 {props.draft.packs.length} 个</summary>
+      <p class="admin-note">勾选后，角色可使用包内的静态指引和表情。选作背景不会自动授权。</p>
+      <For each={props.packs} fallback={<p class="admin-note">没有已加载的本地资源包。</p>}>{(pack) => (
+        <div class="admin-role-pack">
+          <label class="admin-check">
+            <input
+              type="checkbox" name="character-resource-pack" value={pack.id} checked={props.draft.packs.includes(pack.id)}
+              onChange={(event) => props.change({
+                packs: event.currentTarget.checked ? [...props.draft.packs, pack.id] : props.draft.packs.filter((id) => id !== pack.id),
+              })}
+            />
+            {pack.name}（{pack.sticker_count ? `${pack.sticker_count} 张` : "指令包"}）
+          </label>
+          <p class="admin-note">{pack.description}</p>
+          <Show when={pack.sticker_count > 0}>
+            <PackPreview pack={pack} onChooseBackground={props.onChooseBackground} />
+          </Show>
+        </div>
+      )}</For>
+      <div class="admin-form-grid">
+        <label>
+          表情身份
+          <select
+            name="character-sticker-identity" value={props.draft.identity}
+            onChange={(event) => props.change({ identity: event.currentTarget.value as CharacterDraft["identity"] })}
+          >
+            <option value="neutral">中立引用</option>
+            <option value="self">角色本人</option>
+          </select>
+        </label>
+        <label>
+          表情频率
+          <select
+            name="character-sticker-frequency" value={props.draft.frequency}
+            onChange={(event) => props.change({ frequency: event.currentTarget.value as CharacterDraft["frequency"] })}
+          >
+            <option value="rare">偶尔</option>
+            <option value="normal">适中</option>
+            <option value="often">经常</option>
+          </select>
+        </label>
+      </div>
+    </details>
+  );
+}
+
+export function CharacterEditor(props: {
+  api: AdminApi;
+  initial: Character | null;
+  models: ListedModel[];
+  providers: Provider[];
+  packs: ResourcePack[];
+  onSaved: () => Promise<void>;
+  onCancel: () => void;
+}) {
+  const initial = characterDraft(props.initial);
+  const [draft, setDraft] = createSignal(initial);
+  const [busy, setBusy] = createSignal(false);
+  const [uploading, setUploading] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const blocked = () => busy() || uploading();
+  const keys = Object.keys(initial) as (keyof CharacterDraft)[];
+  const dirty = createMemo(() => keys.some((key) => {
+    const current = draft()[key];
+    const original = initial[key];
+    if (Array.isArray(current) && Array.isArray(original)) {
+      return current.length !== original.length || current.some((value, i) => value !== original[i]);
+    }
+    return current !== original;
+  }));
+  const modelId = createMemo(() => draft().modelId);
+  const model = createMemo(() => props.models.find((item) => item.id === modelId()));
+  const issue = createMemo(() => bindingIssue(modelId(), model(), props.providers));
+  const conflicts = createMemo(() => parameterConflicts(draft(), model()));
+  const packIds = createMemo(() => draft().packs);
+  const unavailable = createMemo(() => missingPacks(packIds(), props.packs));
+  const cannotSave = () => !!(modelId() && issue()) || !!conflicts().length || !!unavailable().length;
+  let nameField!: HTMLInputElement;
+  let appearance!: HTMLDetailsElement;
+  let disposed = false;
+  onMount(() => nameField.focus());
+  onCleanup(() => { disposed = true; });
+
+  function change(patch: Partial<CharacterDraft>) {
+    setError("");
+    setDraft((current) => ({ ...current, ...patch }));
   }
+
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (busy() || uploading() || avatarUploading() || disposed) return;
-    setError(""); setBusy(true);
+    if (blocked() || disposed || cannotSave()) return;
+    setError("");
+    let recipe: CharacterRecipe;
     try {
-      if (!name().trim() || !displayName().trim()) throw new Error("内部名称与公开显示名不能为空");
-      if (modelId() && !model()) throw new Error("请选择实际已上架的模型，或清除模型绑定");
-      const order = Number(sort());
-      if (!sort().trim() || !Number.isSafeInteger(order)) throw new Error("排序必须为整数");
-      const parameters: CharacterParameters = {};
-      if (effort()) {
-        if (!model()?.reasoning.levels.includes(effort())) throw new Error("请选择绑定模型支持的思考档位");
-        parameters.effort = effort();
+      recipe = characterRecipe(draft(), props);
+    } catch (failure) {
+      setError(errorMessage(failure));
+      return;
+    }
+    setBusy(true);
+    try {
+      await props.api.saveCharacter(props.initial?.id ?? null, recipe);
+    } catch (failure) {
+      if (!disposed) {
+        setError(failure instanceof AdminError && failure.status === 409
+          ? "角色名称已存在，请更换内部名称。"
+          : "未能确认保存结果，请检查模型、搜索服务和图片是否仍可用。");
+        setBusy(false);
       }
-      for (const field of NUMBER_FIELDS) {
-        const raw = numbers()[field.key].trim();
-        if (!raw) continue;
-        const value = Number(raw);
-        if (!Number.isFinite(value) || value < field.min || value > field.max || field.step === "1" && !Number.isSafeInteger(value)) throw new Error(`${field.label} 数值无效`);
-        parameters[field.key] = value;
-      }
-      if (stop()) parameters.stop = stop().split("\n").filter((value) => value.length > 0);
-      const url = background() ? localImageUrl(background()) : null;
-      if (background() && !url) throw new Error("只能使用本站已上传背景或本地资源素材");
-      if (avatar() && !localImageUrl(avatar())) throw new Error("只能使用本站已上传头像");
-      if (!Number.isFinite(opacity()) || opacity() < 0 || opacity() > 1) throw new Error("背景透明度必须在 0 到 1 之间");
-      if (missingPacks().length) throw new Error("请移除未加载的资源包后保存");
-      await props.api.saveCharacter(initial?.id ?? null, {
-        name: name().trim(), display_name: displayName().trim(), system_prompt: prompt(), model_id: modelId() || null,
-        search_service_id: searchServiceId() || null,
-        parameters, enabled: enabled(), sort: order, avatar: avatar(), background: url ? { url, opacity: opacity(), position: position() } : null,
-        resource_packs: packs(), sticker_identity: identity(), sticker_frequency: frequency(),
-      });
-      await props.onSaved();
-    } catch (error) { setError(errorMessage(error)); }
-    finally { setBusy(false); }
+      return;
+    }
+    await props.onSaved();
   }
-  return <section class="admin-card admin-editor" aria-labelledby="character-editor-title" aria-busy={busy() || uploading() || avatarUploading()}>
-    <h3 id="character-editor-title">{initial ? "编辑角色" : "新增角色"}</h3>
-    <form onSubmit={(event) => void save(event)}>
-      <fieldset disabled={busy() || uploading() || avatarUploading()}>
-        <div class="admin-form-grid">
-          <label>内部名称<input name="character-name" required value={name()} onInput={(event) => setName(event.currentTarget.value)} /></label>
-          <label>公开显示名<input name="character-display-name" required value={displayName()} onInput={(event) => setDisplayName(event.currentTarget.value)} /></label>
-          <label>实际绑定模型<select name="character-model" value={modelId()} onChange={(event) => bindModel(event.currentTarget.value)}>
-            <option value="">未绑定（不在聊天列表显示）</option>
-            <Show when={modelId() && !model()}><option value={modelId()} disabled>原绑定模型已下架</option></Show>
-            <For each={props.models}>{(item) => <option value={item.id} disabled={props.providers.find((provider) => provider.key === item.provider)?.connected === false}>{props.providers.find((provider) => provider.key === item.provider)?.label ?? item.provider} · {item.display_name} · {item.upstream_id}</option>}</For>
-          </select></label>
-          <label>排序<input name="character-sort" type="number" step="1" required value={sort()} onInput={(event) => setSort(event.currentTarget.value)} /></label>
-          <label class="admin-check"><input name="character-enabled" type="checkbox" checked={enabled()} onChange={(event) => setEnabled(event.currentTarget.checked)} />启用角色</label>
+
+  return (
+    <section class="admin-card admin-editor" aria-labelledby="character-editor-title" data-dirty={dirty()} aria-busy={blocked()}>
+      <h3 id="character-editor-title">{props.initial ? "编辑角色" : "新增角色"}</h3>
+      <form onSubmit={(event) => void save(event)}>
+        <fieldset disabled={blocked()}>
+          <div class="admin-form-grid">
+            <label>
+              内部名称
+              <input ref={nameField} name="character-name" required value={draft().name} onInput={(event) => change({ name: event.currentTarget.value })} />
+            </label>
+            <label>
+              公开显示名
+              <input name="character-display-name" required value={draft().displayName} onInput={(event) => change({ displayName: event.currentTarget.value })} />
+            </label>
+            <label>
+              绑定模型
+              <select name="character-model" value={modelId()} onChange={(event) => change({ modelId: event.currentTarget.value })}>
+                <option value="" selected={!modelId()}>不绑定模型</option>
+                <Show when={modelId() && !model()}><option value={modelId()} selected disabled>原模型已下架</option></Show>
+                <For each={props.models}>{(item) => {
+                  const provider = () => props.providers.find((entry) => entry.key === item.provider);
+                  return (
+                    <option value={item.id} selected={item.id === modelId()} disabled={!provider() || provider()?.connected === false}>
+                      {provider()?.label ?? item.provider} · {item.display_name} · {item.upstream_id}
+                    </option>
+                  );
+                }}</For>
+              </select>
+            </label>
+            <SearchBinding
+              api={props.api} initial={initial.searchServiceId} value={draft().searchServiceId}
+              onChange={(searchServiceId) => change({ searchServiceId })}
+            />
+            <label>
+              排序（小值优先）
+              <input name="character-sort" type="number" step="1" required value={draft().sort} onInput={(event) => change({ sort: event.currentTarget.value })} />
+            </label>
+            <label class="admin-check">
+              <input name="character-enabled" type="checkbox" checked={draft().enabled} onChange={(event) => change({ enabled: event.currentTarget.checked })} />
+              启用角色
+            </label>
+          </div>
+          <Show when={!modelId() || !draft().enabled}>
+            <p class="admin-note">只有启用并绑定可用模型的角色才会显示在聊天中。</p>
+          </Show>
+          <Show when={modelId() && issue()}>
+            <p class="admin-error" role="alert">{issue()}，请选择可用模型或取消绑定。</p>
+          </Show>
+          <label>
+            系统提示词
+            <textarea name="system-prompt" rows="6" value={draft().prompt} onInput={(event) => change({ prompt: event.currentTarget.value })} />
+          </label>
+          <Show when={conflicts().length}>
+            <div class="admin-error" role="alert">
+              <p>参数冲突：当前绑定不支持{conflicts().map((item) => item.label).join("、")}。请改选模型或清除冲突项后保存。</p>
+              <button type="button" onClick={() => change(clearConflicts(conflicts()))}>清除冲突项</button>
+            </div>
+          </Show>
+          <GenerationOptions draft={draft()} change={change} model={model()} />
+          <Appearance
+            api={props.api} draft={draft()} change={change} disabled={blocked()} onUploading={setUploading}
+            onOpen={(element) => { appearance = element; }}
+          />
+          <For each={unavailable()}>{(id) => (
+            <div class="admin-error" role="alert">
+              资源包 {id} 未加载，请移除后保存。{" "}
+              <button type="button" onClick={() => change({ packs: packIds().filter((item) => item !== id) })}>移除授权</button>
+            </div>
+          )}</For>
+          <ResourceOptions
+            packs={props.packs} draft={draft()} change={change}
+            onChooseBackground={(background) => {
+              change({ background });
+              appearance.open = true;
+              appearance.scrollIntoView({ block: "nearest" });
+            }}
+          />
+        </fieldset>
+        <Show when={error()}><p class="admin-error" role="alert">{error()}</p></Show>
+        <div class="admin-actions">
+          <button type="submit" class="primary" disabled={blocked() || cannotSave()}>{busy() ? "保存中…" : "保存角色"}</button>
+          <button type="button" disabled={blocked()} onClick={props.onCancel}>取消</button>
         </div>
-        <Show when={!model()}><p class="admin-note">未绑定可用模型的角色不会出现在聊天端，请先上架模型并绑定。</p></Show>
-        <h4>可选搜索服务（仅管理员）</h4>
-        <label>角色搜索绑定<select name="character-search-service" value={searchServiceId()} onChange={(event) => setSearchServiceId(event.currentTarget.value)}>
-          <option value="" selected={!searchServiceId()}>不使用搜索服务</option>
-          <Show when={searchServiceId() && !selectedSearchService()}><option value={searchServiceId()} selected>保留原绑定 · {searchServiceId()}（目录未加载或服务不可用）</option></Show>
-          <For each={searchServices()}>{(service) => <option value={service.id} selected={searchServiceId() === service.id} disabled={(!service.enabled || !service.connected) && service.id !== searchServiceId()}>{service.name} · {service.kind === "deepseek" ? "DeepSeek" : "GPT"}{!service.enabled ? "（已停用）" : !service.connected ? "（未授权）" : ""}</option>}</For>
-        </select></label>
-        <p class="admin-note">选填。模型只收到受限搜索证据；聊天端不会收到服务 ID、提供商配置或密钥。目录离线时保留原绑定，不妨碍修改其他角色字段。</p>
-        <Show when={searchLoading()}><p class="admin-note" role="status">正在独立加载搜索服务，不影响编辑角色…</p></Show>
-        <Show when={searchError()}><p class="admin-note" role="status">搜索目录暂不可用：{searchError()}。原绑定仍保留。<button type="button" disabled={searchLoading()} onClick={() => void loadSearchServices()}>重试搜索目录</button></p></Show>
-        <Show when={searchServiceId() && (!selectedSearchService() || !selectedSearchService()?.enabled || !selectedSearchService()?.connected)}><p class="admin-note">当前绑定不可用或状态未知，保存时不会自动替换或清除。可保留绑定，或明确选择「不使用搜索服务」。</p></Show>
-        <h4>角色头像</h4><p class="admin-note">在角色卡片与角色回复旁显示；留空使用名称首字。</p>
-        <AvatarInput api={props.api} name="character-avatar" value={avatar()} onChange={setAvatar} onUploading={setAvatarUploading} disabled={busy() || uploading()} />
-        <label>系统提示词<textarea name="system-prompt" rows="9" value={prompt()} onInput={(event) => setPrompt(event.currentTarget.value)} /></label>
-        <h4>服务端生成参数（不向聊天端公开）</h4><p class="admin-note">留空使用服务端模型默认值。参数直接用于下一轮生成，不接受任意 JSON、工具或文件执行配置。</p>
-        <div class="admin-form-grid">
-          <label>思考档位<select name="character-effort" value={effort()} disabled={!model()?.reasoning.levels.length} onChange={(event) => setEffort(event.currentTarget.value)}><option value="">模型默认{model()?.reasoning.default ? `（${model()!.reasoning.default}）` : ""}</option><For each={model()?.reasoning.levels ?? []}>{(level) => <option value={level}>{level}</option>}</For></select></label>
-          <For each={nativeNumberFields()}>{(field) => <label>{field.label}<input name={`character-${field.key}`} type="number" min={field.min} max={field.max} step={field.step} placeholder="服务端默认" value={numbers()[field.key]} onInput={(event) => { const value = event.currentTarget.value; setNumbers((current) => ({ ...current, [field.key]: value })); }} /></label>}</For>
-        </div>
-        <Show when={model()?.protocol === "chat_completions"} fallback={<p class="admin-note">{model()?.protocol === "chatgpt_responses" ? "ChatGPT 订阅仅接受思考档位，不支持采样、最大输出、seed、penalty、stop；切换绑定时清空这些参数。" : "Responses 不支持 seed、penalty、stop；切换绑定时清空这些参数。"}</p>}><label>Stop（每行一个停止字符串）<textarea name="character-stop" rows="3" value={stop()} onInput={(event) => setStop(event.currentTarget.value)} /></label></Show>
-        <h4>可选背景</h4><p class="admin-note">默认为无背景。仅可上传本站图片或选择下方本地素材；图片等比完整展示，不拉伸、不裁切，不使用滤镜或动画。</p>
-        <label>上传背景（PNG / JPEG / WebP / GIF / AVIF，≤ 5 MiB）<input name="character-background" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) void upload(file); }} /></label>
-        <label>背景位置<select name="character-background-position" value={position()} disabled={!background()} onChange={(event) => setPosition(event.currentTarget.value as BackgroundPosition)}><option value="center">居中</option><option value="right">偏右 · 黄金分割</option></select></label>
-        <p class="admin-note">桌面偏右将图像中心放在可用区域 61.8% 处，适合窄幅角色形象；手机窄屏自动居中，不改动保存的位置。两种布局均限制宽度并保留边距，保持图片完整。</p>
-        <Show when={localImageUrl(background())}>{(url) => <div class="admin-background-preview"><div class="admin-background-stage"><BackgroundImage background={{ url: url(), opacity: opacity(), position: position() }} alt="角色背景预览" /></div><button type="button" onClick={() => { setBackground(""); setOpacity(0.15); setPosition("center"); }}>清除背景</button></div>}</Show>
-        <label>背景透明度：{Math.round(opacity() * 100)}%<input name="character-background-opacity" type="range" min="0" max="1" step="0.01" value={opacity()} disabled={!background()} onInput={(event) => setOpacity(Number(event.currentTarget.value))} /></label>
-        <h4>授权资源包</h4><p class="admin-note">只把勾选包的静态指引与目录提供给此角色。预览素材不下载到外站，不运行 SKILL 中的工具。</p>
-        <For each={missingPacks()}>{(id) => <p class="admin-error">资源包 {id} 未加载 <button type="button" onClick={() => setPacks((current) => current.filter((value) => value !== id))}>移除授权</button></p>}</For>
-        <For each={props.packs} fallback={<p class="admin-note">没有已加载的本地资源包。</p>}>{(pack) => <div class="admin-role-pack">
-          <label class="admin-check"><input name="character-resource-pack" type="checkbox" value={pack.id} checked={packs().includes(pack.id)} onChange={(event) => { const checked = event.currentTarget.checked; setPacks((current) => checked ? [...current, pack.id] : current.filter((id) => id !== pack.id)); }} />{pack.name}（{pack.sticker_count ? `${pack.sticker_count} 张` : "指令包"}）</label><p class="admin-note">{pack.description}</p><Show when={pack.sticker_count > 0}><PackPreview pack={pack} onChooseBackground={setBackground} /></Show>
-        </div>}</For>
-        <div class="admin-form-grid">
-          <label>表情身份<select name="character-sticker-identity" value={identity()} onChange={(event) => setIdentity(event.currentTarget.value as CharacterRecipe["sticker_identity"])}><option value="neutral">中立引用（neutral）</option><option value="self">角色本人（self）</option></select></label>
-          <label>表情频率<select name="character-sticker-frequency" value={frequency()} onChange={(event) => setFrequency(event.currentTarget.value as CharacterRecipe["sticker_frequency"])}><option value="rare">偶尔（rare）</option><option value="normal">适中（normal）</option><option value="often">经常（often）</option></select></label>
-        </div>
-      </fieldset>
-      <Show when={uploading()}><p role="status">正在上传到本站…</p></Show><Show when={error()}><p class="admin-error" role="alert">{error()}</p></Show>
-      <div class="admin-actions"><button type="submit" class="primary" disabled={busy() || uploading() || avatarUploading()}>{busy() ? "保存中…" : "保存角色"}</button><button type="button" disabled={busy() || uploading() || avatarUploading()} onClick={props.onCancel}>取消</button></div>
-    </form>
-  </section>;
+      </form>
+    </section>
+  );
 }

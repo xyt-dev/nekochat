@@ -161,7 +161,7 @@ export interface AdminApi {
   chatgptStart(clientId: string | null): Promise<ChatgptAuthorization>;
   chatgptCallback(redirectUrl: string): Promise<ChatgptStatus>;
   chatgptCancel(): Promise<void>;
-  chatgptLogout(): Promise<ChatgptStatus>;
+  chatgptLogout(clientId: string): Promise<ChatgptStatus>;
   chatgptRemove(clientId: string): Promise<ChatgptStatus>;
   chatgptSelect(clientId: string): Promise<ChatgptStatus>;
   chatgptAcknowledge(): Promise<void>;
@@ -229,7 +229,7 @@ export function createAdminApi(onAccessError: (status: number) => void): AdminAp
     chatgptStart: (clientId: string | null) => request<ChatgptAuthorization>("/chatgpt/start", "POST", { client_id: clientId }),
     chatgptCallback: (redirectUrl: string) => request<ChatgptStatus>("/chatgpt/callback", "POST", { redirect_url: redirectUrl }),
     chatgptCancel: () => request<void>("/chatgpt/cancel", "POST"),
-    chatgptLogout: () => request<ChatgptStatus>("/chatgpt/logout", "POST"),
+    chatgptLogout: (clientId: string) => request<ChatgptStatus>("/chatgpt/logout", "POST", { client_id: clientId }),
     chatgptRemove: (clientId: string) => request<ChatgptStatus>(`/chatgpt/accounts/${id(clientId)}`, "DELETE"),
     chatgptSelect: (clientId: string) => request<ChatgptStatus>("/chatgpt/select", "POST", { client_id: clientId }),
     chatgptAcknowledge: () => request<void>("/chatgpt/acknowledge", "POST"),

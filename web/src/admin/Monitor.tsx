@@ -1,98 +1,286 @@
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
-import { errorMessage, type AdminApi, type ModelStats, type Quotas, type Stats, type Totals } from "./api";
-import { metricLabels, modelColor, TokenChart, type TokenMetric } from "./TokenChart";
+import type { AdminApi, ModelStats, ProviderQuota, Totals } from "./api";
+import { metricLabels, modelColor, TokenChart, tokens, type TokenMetric } from "./TokenChart";
+import { createUsageMonitor, summarize, type UsagePeriod } from "./usage";
 
-const usd = (value: number | null) => value === null ? "未知" : `$${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`;
-function sum(models: ModelStats[]): Totals {
-  const result: Totals = { requests: 0, cached_in: 0, uncached_in: 0, reasoning: 0, output: 0, cost_usd: null, unpriced_requests: 0 };
-  for (const { totals } of models) {
-    result.requests += totals.requests; result.cached_in += totals.cached_in; result.uncached_in += totals.uncached_in;
-    result.reasoning += totals.reasoning; result.output += totals.output; result.unpriced_requests += totals.unpriced_requests;
-    if (totals.cost_usd !== null) result.cost_usd = (result.cost_usd ?? 0) + totals.cost_usd;
-  }
-  return result;
+const amount = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 8 });
+const localTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium", hour12: false });
+const windowNames = { "5h": "近 5 小时", "7d": "近 7 天", "30d": "近 30 天" };
+const statusLabels = { ok: "已获取", error: "获取失败", unavailable: "不可用" };
+
+function usd(value: number | null, qualifier?: string) {
+  if (value === null) return "未知";
+  const display = value > 0 && value < 0.00000001 ? "< $0.00000001" : `$${amount.format(value)}`;
+  return qualifier ? `${display}（${qualifier}）` : display;
 }
-function localInput(time: number) { const date = new Date(time); return new Date(time - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
+
+function Summary(props: { totals: Totals }) {
+  return (
+    <dl class="usage-summary">
+      <div>
+        <dt>请求数</dt>
+        <dd>{props.totals.requests.toLocaleString()}</dd>
+      </div>
+      <div>
+        <dt>总 token</dt>
+        <dd>{tokens(props.totals, "total").toLocaleString()}</dd>
+      </div>
+      <div>
+        <dt>{props.totals.unpriced_requests && props.totals.cost_usd !== null ? "部分花费" : "已记录花费"} · USD</dt>
+        <dd>{usd(props.totals.cost_usd)}</dd>
+        <dd class="admin-note">未定价请求 {props.totals.unpriced_requests.toLocaleString()}</dd>
+      </div>
+    </dl>
+  );
+}
+
+function TotalCells(props: { value: Totals }) {
+  return <>
+    <td>{props.value.requests.toLocaleString()}</td>
+    <td>{props.value.cached_in.toLocaleString()}</td>
+    <td>{props.value.uncached_in.toLocaleString()}</td>
+    <td>{props.value.reasoning.toLocaleString()}</td>
+    <td>{props.value.output.toLocaleString()}</td>
+    <td>{usd(props.value.cost_usd, props.value.unpriced_requests ? "部分" : undefined)}</td>
+    <td>{props.value.unpriced_requests.toLocaleString()}</td>
+  </>;
+}
+
+function QuotaCard(props: { provider: ProviderQuota; model?: ModelStats }) {
+  const entries = createMemo(() => {
+    const selected = props.model;
+    return selected ? props.provider.models.filter((entry) => entry.upstream_id === selected.upstream_id) : props.provider.models;
+  });
+  return (
+    <article class="admin-card usage-quota">
+      <div class="usage-heading">
+        <h3>{props.provider.label}</h3>
+        <span class="admin-badge">{statusLabels[props.provider.status]}</span>
+      </div>
+      <Show when={props.provider.note}><p class="admin-note">{props.provider.note}</p></Show>
+      <Show when={props.provider.balance} keyed>{(balance) => <>
+        <p class="admin-note">账户{balance.available ? "可用" : "不可用"} · 按原币种列示，不折算</p>
+        <div class="admin-table-scroll" tabIndex={0} role="region" aria-label={`${props.provider.label} 余额`}>
+          <table class="admin-table" aria-label="账户余额">
+            <thead>
+              <tr>
+                <th scope="col">币种</th><th scope="col">总余额</th>
+                <th scope="col">赠送余额</th><th scope="col">充值余额</th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={balance.balances} fallback={<tr><td colspan="4">余额未知</td></tr>}>
+                {(row) => (
+                  <tr>
+                    <th scope="row">{row.currency}</th>
+                    <td>{row.total}</td><td>{row.granted}</td><td>{row.topped_up}</td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+        </div>
+      </>}</Show>
+      <Show when={props.provider.kind === "opencode_go" && entries().length}>
+        <p class="admin-note">本机估算，不含其他客户端。有未知请求时，剩余额度仅为上界。</p>
+      </Show>
+      <For each={entries()}>{(entry) => (
+        <div class="admin-quota-model">
+          <h4>{entry.model_label} <small class="admin-note mono">{entry.upstream_id}</small></h4>
+          <div class="admin-table-scroll" tabIndex={0} role="region" aria-label={`${entry.model_label} 本机额度估算`}>
+            <table class="admin-table" aria-label="滚动额度（USD）">
+              <thead>
+                <tr>
+                  <th scope="col">滚动窗口</th><th scope="col">限额 USD</th><th scope="col">已用 USD</th>
+                  <th scope="col">估算剩余 USD</th><th scope="col">未知请求</th>
+                </tr>
+              </thead>
+              <tbody>
+                <For each={entry.windows}>{(window) => (
+                  <tr>
+                    <th scope="row">{windowNames[window.name]}</th>
+                    <td>{usd(window.limit_usd)}</td>
+                    <td>{usd(window.used_usd, window.unknown_requests ? "部分" : undefined)}</td>
+                    <td>{usd(window.remaining_usd, window.unknown_requests ? "上界" : undefined)}</td>
+                    <td>{window.unknown_requests.toLocaleString()}</td>
+                  </tr>
+                )}</For>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}</For>
+      <Show when={!props.provider.balance && !entries().length}>
+        <p class="admin-note">{props.model ? "该模型的额度未知。" : "余额与额度未知。"}</p>
+      </Show>
+    </article>
+  );
+}
 
 export function Monitor(props: { api: AdminApi }) {
-  const [preset, setPreset] = createSignal("7d");
-  const [from, setFrom] = createSignal(localInput(Date.now() - 7 * 86400000));
-  const [to, setTo] = createSignal(localInput(Date.now()));
-  const [provider, setProvider] = createSignal("");
-  const [model, setModel] = createSignal("");
+  const report = createUsageMonitor(props.api);
   const [metric, setMetric] = createSignal<TokenMetric>("total");
-  const [stats, setStats] = createSignal<Stats | null>(null);
-  const [quotas, setQuotas] = createSignal<Quotas | null>(null);
-  const [loading, setLoading] = createSignal(false);
-  const [quotaLoading, setQuotaLoading] = createSignal(false);
-  const [error, setError] = createSignal("");
-  const [quotaError, setQuotaError] = createSignal("");
-  let statsVersion = 0;
-  let quotaVersion = 0;
-  const providers = createMemo(() => {
-    const items = new Map<string, string>();
-    for (const item of stats()?.models ?? []) items.set(item.provider, item.provider_label);
-    for (const item of quotas()?.providers ?? []) items.set(item.key, item.label);
-    return [...items.entries()];
+  const modelOptions = createMemo(() => {
+    const key = report.provider();
+    return key ? report.models().filter((item) => item.provider === key) : report.models();
   });
-  const modelOptions = createMemo(() => (stats()?.models ?? []).filter((item) => !provider() || item.provider === provider()));
-  const filtered = createMemo(() => modelOptions().filter((item) => !model() || item.key === model()));
-  const totals = createMemo(() => sum(filtered()));
-  const providerTotals = createMemo(() => {
-    const groups = new Map<string, ModelStats[]>();
-    for (const item of filtered()) { const values = groups.get(item.provider) ?? []; values.push(item); groups.set(item.provider, values); }
-    return [...groups.entries()].map(([key, values]) => ({ key, label: values[0].provider_label, totals: sum(values) }));
+  const filtered = createMemo(() => {
+    const selected = report.selectedModel();
+    return selected ? [selected] : modelOptions();
   });
-  const selectedModel = createMemo(() => stats()?.models.find((item) => item.key === model()));
-  const filteredQuotas = createMemo(() => (quotas()?.providers ?? []).filter((item) => (!provider() || item.key === provider()) && (!selectedModel() || selectedModel()!.provider === item.key)));
-  async function loadStats() {
-    const version = ++statsVersion;
-    setLoading(true); setError(""); setStats(null);
-    try {
-      const end = preset() === "custom" ? new Date(to()).getTime() : Date.now();
-      const start = preset() === "custom" ? new Date(from()).getTime() : end - (preset() === "24h" ? 1 : preset() === "30d" ? 30 : 7) * 86400000;
-      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= end) throw new Error("请选择有效的起止时间（开始必须早于结束）");
-      if (end - start > 366 * 86400000) throw new Error("统计区间最长为 366 天");
-      const bucket = preset() === "24h" ? 900000 : preset() === "7d" ? 3600000 : preset() === "30d" ? 21600000 : Math.max(60000, Math.ceil((end - start) / 1200 / 60000) * 60000);
-      const result = await props.api.stats(start, end, bucket);
-      if (version === statsVersion) { setStats(result); if (!result.models.some((item) => item.key === model())) setModel(""); }
-    } catch (error) { if (version === statsVersion) setError(errorMessage(error)); }
-    finally { if (version === statsVersion) setLoading(false); }
-  }
-  async function loadQuotas() {
-    const version = ++quotaVersion; setQuotaLoading(true); setQuotaError("");
-    try { const result = await props.api.quotas(); if (version === quotaVersion) setQuotas(result); }
-    catch (error) { if (version === quotaVersion) { setQuotaError(errorMessage(error)); setQuotas(null); } }
-    finally { if (version === quotaVersion) setQuotaLoading(false); }
-  }
-  onMount(() => { void loadStats(); void loadQuotas(); });
-  const totalCells = (value: Totals) => <><td>{value.requests.toLocaleString()}</td><td>{value.cached_in.toLocaleString()}</td><td>{value.uncached_in.toLocaleString()}</td><td>{value.reasoning.toLocaleString()}</td><td>{value.output.toLocaleString()}</td><td>{usd(value.cost_usd)}{value.cost_usd !== null && value.unpriced_requests > 0 ? "（已知部分）" : ""}</td><td>{value.unpriced_requests.toLocaleString()}</td></>;
-  return <section aria-labelledby="monitor-title"><div class="admin-section-heading"><div><h2 id="monitor-title">用量与额度</h2><p class="admin-note">按真实调用时记录聚合，含已下架、删除或改名模型的历史用量。</p></div></div>
-    <p class="admin-note">ChatGPT 订阅请求使用账号的 plan 或 credits，不按 API token 单价估算余额；剩余额度未知时不代表 0。<a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage · 管理 ChatGPT 用量</a></p>
-    <form class="admin-card admin-toolbar" onSubmit={(event) => { event.preventDefault(); void loadStats(); }}>
-      <label>统计区间<select name="stats-range" value={preset()} onChange={(event) => { setPreset(event.currentTarget.value); if (event.currentTarget.value !== "custom") void loadStats(); }}><option value="24h">最近 24 小时</option><option value="7d">最近 7 天</option><option value="30d">最近 30 天</option><option value="custom">自定义</option></select></label>
-      <Show when={preset() === "custom"}><label>开始（本地时间）<input name="stats-from" type="datetime-local" required value={from()} onInput={(event) => setFrom(event.currentTarget.value)} /></label><label>结束（不含，本地时间）<input name="stats-to" type="datetime-local" required value={to()} onInput={(event) => setTo(event.currentTarget.value)} /></label></Show>
-      <button type="submit" disabled={loading()}>{loading() ? "加载中…" : "刷新统计"}</button>
-      <label>提供商过滤<select name="stats-provider" value={provider()} onChange={(event) => { setProvider(event.currentTarget.value); setModel(""); }}><option value="" selected={provider() === ""}>全部提供商</option><For each={providers()}>{([key, label]) => <option value={key} selected={provider() === key}>{label} · {key}</option>}</For></select></label>
-      <label>模型过滤<select name="stats-model" value={model()} onChange={(event) => setModel(event.currentTarget.value)}><option value="" selected={model() === ""}>全部模型</option><For each={modelOptions()}>{(item) => <option value={item.key} selected={model() === item.key}>{item.model_label} ({item.provider} / {item.upstream_id})</option>}</For></select></label>
-      <label>图表 token 指标<select name="token-metric" value={metric()} onChange={(event) => setMetric(event.currentTarget.value as TokenMetric)}><For each={Object.entries(metricLabels)}>{([key, label]) => <option value={key}>{label}</option>}</For></select></label>
-    </form>
-    <Show when={error()}><div class="admin-error" role="alert">{error()} <button type="button" onClick={() => void loadStats()}>重试统计</button></div></Show><Show when={loading()}><p role="status">正在加载统计…</p></Show>
-    <Show when={stats()} keyed>{(data) => <>
-      <p class="admin-note">{new Date(data.from_ms).toLocaleString()} ≤ 调用时间 &lt; {new Date(data.to_ms).toLocaleString()}</p>
-      <div class="admin-summary"><article class="admin-card"><small>请求数</small><strong>{totals().requests.toLocaleString()}</strong></article><article class="admin-card"><small>总 token（四类相加）</small><strong>{(totals().cached_in + totals().uncached_in + totals().reasoning + totals().output).toLocaleString()}</strong></article><article class="admin-card"><small>{totals().cost_usd === null ? "花费未知" : totals().unpriced_requests ? "已知花费 · 非完整总额" : "已记录花费"}</small><strong>{usd(totals().cost_usd)}</strong><small>未定价请求：{totals().unpriced_requests}</small></article></div>
-      <Show when={filtered().length > 0} fallback={<p class="admin-empty">当前区间或过滤条件下没有调用记录。没有数据不代表花费为零。</p>}>
-        <div class="admin-card"><TokenChart stats={data} models={filtered()} metric={metric()} /></div>
-        <section class="admin-card"><h3>Token 分类与实际花费</h3><p class="admin-note">输出不包含思考；总 token = 缓存输入 + 无缓存输入 + 思考 + 输出。USD 花费使用调用时保存值，不按当前价格重算；接口未提供分类金额，不按比例虚构分摊。未知不等于零，未定价请求不计入已知花费。</p><div class="admin-table-scroll"><table class="admin-table"><caption>各模型和各提供商账务汇总（USD）</caption><thead><tr><th scope="col">提供商 / 模型</th><th scope="col">请求</th><th scope="col">缓存输入 token</th><th scope="col">无缓存输入 token</th><th scope="col">思考 token</th><th scope="col">输出 token（不含思考）</th><th scope="col">已记录 USD 花费</th><th scope="col">未定价请求</th></tr></thead><tbody><For each={filtered()}>{(item) => <tr><th scope="row"><span class="admin-color-dot" style={{ background: modelColor(item.key) }} />{item.model_label}<small class="admin-table-sub">{item.provider} / {item.upstream_id}</small></th>{totalCells(item.totals)}</tr>}</For><For each={providerTotals()}>{(item) => <tr class="admin-subtotal"><th scope="row">{item.label} 小计</th>{totalCells(item.totals)}</tr>}</For></tbody><tfoot><tr><th scope="row">过滤后合计</th>{totalCells(totals())}</tr></tfoot></table></div></section>
+  const summary = createMemo(() => summarize(filtered()));
+  const quotas = createMemo(() => {
+    const key = report.selectedModel()?.provider ?? report.provider();
+    const entries = report.quotas()?.providers ?? [];
+    return key ? entries.filter((item) => item.key === key) : entries;
+  });
+
+  onMount(() => {
+    void report.refreshStats();
+    void report.refreshQuotas();
+  });
+
+  return (
+    <div class="usage-dashboard">
+      <section class="admin-card usage-overview" aria-labelledby="monitor-title">
+        <h2 id="monitor-title">调用概览</h2>
+        <p class="admin-note">按实际调用统计，包含已下架、删除或改名的模型。</p>
+        <form class="usage-filters" onSubmit={(event) => { event.preventDefault(); void report.refreshStats(); }}>
+          <label>
+            统计区间
+            <select name="stats-range" value={report.range().preset}
+              onChange={(event) => void report.updateRange({ preset: event.currentTarget.value as UsagePeriod })}>
+              <option value="24h">最近 24 小时</option>
+              <option value="7d">最近 7 天</option>
+              <option value="30d">最近 30 天</option>
+              <option value="custom">自定义</option>
+            </select>
+          </label>
+          <label>
+            提供商
+            <select name="stats-provider" value={report.provider()} onChange={(event) => report.chooseProvider(event.currentTarget.value)}>
+              <option value="" selected={!report.provider()}>全部提供商</option>
+              <For each={report.providers()}>{([key, label]) => (
+                <option value={key} selected={report.provider() === key}>{label === key ? label : `${label} · ${key}`}</option>
+              )}</For>
+            </select>
+          </label>
+          <label class="usage-model-filter">
+            模型
+            <select name="stats-model" value={report.selectedModel()?.key ?? ""}
+              onChange={(event) => report.chooseModel(event.currentTarget.value)}>
+              <option value="" selected={!report.selectedModel()}>全部模型</option>
+              <For each={modelOptions()}>{(item) => (
+                <option value={item.key} selected={report.selectedModel()?.key === item.key}>
+                  {item.model_label} · {item.provider} / {item.upstream_id}
+                </option>
+              )}</For>
+            </select>
+          </label>
+          <Show when={report.range().preset === "custom"}>
+            <label class="usage-date">
+              开始（本地时间）
+              <input name="stats-from" type="datetime-local" required value={report.range().from}
+                onInput={(event) => report.updateRange({ from: event.currentTarget.value })} />
+            </label>
+            <label class="usage-date">
+              结束（不含，本地时间）
+              <input name="stats-to" type="datetime-local" required value={report.range().to}
+                onInput={(event) => report.updateRange({ to: event.currentTarget.value })} />
+            </label>
+          </Show>
+          <button type="submit" disabled={report.phase() === "loading"}>
+            {report.phase() === "loading" ? "加载中…" : report.phase() === "editing" ? "应用区间" : report.phase() === "error" ? "重试统计" : "刷新统计"}
+          </button>
+        </form>
+        <Show when={report.error()}><p role="alert" class="admin-error">{report.error()}</p></Show>
+        <Show when={report.phase() === "editing"}><p role="status" class="admin-note">应用区间后更新统计和模型选项。</p></Show>
+        <Show when={report.phase() === "loading"}><p role="status" class="admin-note">正在加载统计…</p></Show>
+        <Show when={report.stats()} keyed>{(data) => <>
+          <p class="admin-note usage-interval">{localTime.format(data.from_ms)} – {localTime.format(data.to_ms)}（本地时间，不含结束）</p>
+          <Summary totals={summary().totals} />
+          <Show when={filtered().length} fallback={<p class="admin-empty">当前区间和筛选条件下没有调用记录，花费未知。</p>}>
+            <div class="usage-heading">
+              <h3>用量趋势</h3>
+              <label>
+                图表指标
+                <select name="token-metric" value={metric()} onChange={(event) => setMetric(event.currentTarget.value as TokenMetric)}>
+                  <For each={Object.entries(metricLabels)}>{([key, label]) => (
+                    <option value={key} selected={key === metric()}>{label}</option>
+                  )}</For>
+                </select>
+              </label>
+            </div>
+            <TokenChart stats={data} models={filtered()} metric={metric()} />
+          </Show>
+        </>}</Show>
+      </section>
+
+      <Show when={report.stats() && filtered().length}>
+        <section class="admin-card" aria-labelledby="usage-detail-title">
+          <h2 id="usage-detail-title">用量明细</h2>
+          <p class="admin-note">输入、思考和输出以 token 计，输出不含思考。未定价请求不计入已知花费。</p>
+          <div class="admin-table-scroll" tabIndex={0} role="region" aria-label="模型和提供商用量明细">
+            <table class="admin-table" aria-label="模型和提供商汇总">
+              <thead>
+                <tr>
+                  <th scope="col">提供商 / 模型</th><th scope="col">请求</th><th scope="col">缓存输入</th>
+                  <th scope="col">无缓存输入</th><th scope="col">思考</th><th scope="col">输出</th>
+                  <th scope="col">花费 USD</th><th scope="col">未定价请求</th>
+                </tr>
+              </thead>
+              <tbody>
+                <For each={filtered()}>{(item) => (
+                  <tr>
+                    <th scope="row">
+                      <span class="admin-color-dot" style={{ background: modelColor(item.key) }} />{item.model_label}
+                      <small class="admin-table-sub">{item.provider} / {item.upstream_id}</small>
+                    </th>
+                    <TotalCells value={item.totals} />
+                  </tr>
+                )}</For>
+                <For each={summary().providers}>{(item) => (
+                  <tr class="admin-subtotal"><th scope="row">{item.label} 小计</th><TotalCells value={item.totals} /></tr>
+                )}</For>
+              </tbody>
+              <tfoot>
+                <tr><th scope="row">筛选后合计</th><TotalCells value={summary().totals} /></tr>
+              </tfoot>
+            </table>
+          </div>
+          <details>
+            <summary>统计口径</summary>
+            <p class="admin-note">总 token = 缓存输入 + 无缓存输入 + 思考 + 输出。花费采用调用时记录的美元金额，不按当前单价重算，也不按 token 分类分摊。未知不等于零。</p>
+          </details>
+        </section>
       </Show>
-    </>}</Show>
-    <section aria-labelledby="quota-title"><div class="admin-section-heading"><div><h3 id="quota-title">余额与滚动额度</h3><p class="admin-note">额度独立于统计区间，使用提供商 / 模型过滤。不同币种保留原值，不折算或相加。</p></div><button type="button" disabled={quotaLoading()} onClick={() => void loadQuotas()}>{quotaLoading() ? "查询额度中…" : "刷新额度"}</button></div>
-      <Show when={quotaError()}><p role="alert" class="admin-error">{quotaError()}</p></Show><Show when={quotas()} keyed>{(data) => <><p class="admin-note">查询时间：{new Date(data.as_of_ms).toLocaleString()}</p><div class="admin-card-list"><For each={filteredQuotas()} fallback={<p class="admin-empty">当前过滤条件下暂无提供商额度数据。</p>}>{(item) => <article class="admin-card"><h3>{item.label} <small class="admin-badge">{item.status === "ok" ? "已获取" : item.status === "error" ? "获取失败" : "不可用"}</small></h3><Show when={item.note}><p class="admin-note">{item.note}</p></Show>
-        <Show when={item.kind === "opencode_go"}><p class="admin-note">本机滚动窗口估算，仅含本机调用记录，不包含其他客户端用量，不是账户权威余额。有未知请求时「剩余」仅为已知用量估算上界，不可视为确定余额。</p></Show>
-        <Show when={item.balance} keyed>{(balance) => <><p>账户可用状态：{balance.available ? "可用" : "不可用"}</p><div class="admin-table-scroll"><table class="admin-table"><caption>{item.label} 原币种余额</caption><thead><tr><th>币种</th><th>总余额</th><th>赠送余额</th><th>充值余额</th></tr></thead><tbody><For each={balance.balances} fallback={<tr><td colspan="4">余额未知 / 无可用余额数据</td></tr>}>{(row) => <tr><th scope="row">{row.currency}</th><td>{row.total}</td><td>{row.granted}</td><td>{row.topped_up}</td></tr>}</For></tbody></table></div></>}</Show>
-        <For each={item.models.filter((entry) => !selectedModel() || entry.upstream_id === selectedModel()!.upstream_id)}>{(entry) => <div class="admin-quota-model"><h4>{entry.model_label} <small class="mono">{entry.upstream_id}</small></h4><div class="admin-table-scroll"><table class="admin-table"><caption>{entry.model_label} 本机 USD 额度估算</caption><thead><tr><th>滚动窗口</th><th>限额 USD</th><th>已知已用 USD</th><th>估算剩余 USD</th><th>未知请求</th></tr></thead><tbody><For each={entry.windows}>{(window) => <tr><th scope="row">{window.name === "5h" ? "最近 5 小时" : window.name === "7d" ? "最近 7 天" : "最近 30 天"}</th><td>{usd(window.limit_usd)}</td><td>{usd(window.used_usd)}{window.unknown_requests > 0 && window.used_usd !== null ? "（部分）" : ""}</td><td>{usd(window.remaining_usd)}{window.unknown_requests > 0 && window.remaining_usd !== null ? "（不确定，上界）" : ""}</td><td>{window.unknown_requests}</td></tr>}</For></tbody></table></div></div>}</For>
-        <Show when={!item.balance && item.models.length === 0}><p class="admin-note">无法取得余额或额度，当前值未知。</p></Show>
-      </article>}</For></div></>}</Show>
-    </section>
-  </section>;
+
+      <section class="usage-allowances" aria-labelledby="quota-title" aria-busy={report.quotaLoading()}>
+        <div class="admin-section-heading">
+          <div>
+            <h2 id="quota-title">余额与滚动额度</h2>
+            <p class="admin-note">跟随提供商和模型筛选，不受统计区间影响。</p>
+            <Show when={report.quotas()}>{(data) => (
+              <p class="admin-note">查询于 {localTime.format(data().as_of_ms)}</p>
+            )}</Show>
+          </div>
+          <button type="button" disabled={report.quotaLoading()} onClick={() => void report.refreshQuotas()}>
+            {report.quotaLoading() ? "查询中…" : "刷新额度"}
+          </button>
+        </div>
+        <p class="admin-note">
+          ChatGPT 订阅使用套餐或点数，不能按 API 单价估算余额。{" "}
+          <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">管理 ChatGPT 用量</a>
+        </p>
+        <Show when={report.quotaError()}><p role="alert" class="admin-error">{report.quotaError()}</p></Show>
+        <Show when={report.quotas()}>
+          <div class="admin-card-list">
+            <For each={quotas()} fallback={<p class="admin-empty">当前筛选条件下没有额度数据。</p>}>
+              {(item) => <QuotaCard provider={item} model={report.selectedModel()} />}
+            </For>
+          </div>
+        </Show>
+      </section>
+    </div>
+  );
 }

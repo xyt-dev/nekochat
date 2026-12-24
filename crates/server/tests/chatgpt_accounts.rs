@@ -20,13 +20,27 @@ async fn account_removal_is_admin_only_and_rejects_connected_or_unknown_registra
 }
 
 #[tokio::test]
+async fn stale_logout_cannot_revoke_the_newly_active_subscription() {
+    let app = spawn_app(TestCfg { admin_password: Some("logout-admin".into()), shared_account: true, ..Default::default() }).await;
+    app.login_admin("logout-admin").await;
+    let path = app.dir.path().join("chatgpt-account.json");
+    let before = std::fs::read(&path).unwrap();
+    let response = app.client.post(app.url("/api/admin/chatgpt/logout"))
+        .json(&serde_json::json!({"client_id": "previous-client"})).send().await.unwrap();
+    assert_eq!(response.status(), 400);
+    assert!(response.text().await.unwrap().contains("当前账号已变更"));
+    assert!(app.state.codex.connected());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[tokio::test]
 async fn logged_out_registration_removal_persists_and_preserves_the_host_identity() {
     let app = spawn_app(TestCfg { admin_password: Some("cleanup-admin".into()), shared_account: true, ..Default::default() }).await;
     app.login_admin("cleanup-admin").await;
     let path = app.dir.path().join("chatgpt-account.json");
     let before: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let offline = reqwest::Client::builder().proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap()).build().unwrap();
-    app.state.codex.logout(&offline).await.unwrap();
+    app.state.codex.logout(&offline, "test-client").await.unwrap();
     let response = app.client.delete(app.url("/api/admin/chatgpt/accounts/test-client")).send().await.unwrap();
     assert_eq!(response.status(), 200);
     let text = response.text().await.unwrap();

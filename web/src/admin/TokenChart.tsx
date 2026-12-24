@@ -1,122 +1,175 @@
-import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import type { ModelStats, Stats, Totals } from "./api";
+import { chartBuckets } from "./usagePlot";
+import "./usage.css";
+
 export type TokenMetric = "total" | "cached_in" | "uncached_in" | "reasoning" | "output";
-export const metricLabels: Record<TokenMetric, string> = { total: "总 token", cached_in: "缓存输入", uncached_in: "无缓存输入", reasoning: "思考", output: "输出（不含思考）" };
-export const tokens = (value: Pick<Totals, "cached_in" | "uncached_in" | "reasoning" | "output">, metric: TokenMetric) => metric === "total" ? value.cached_in + value.uncached_in + value.reasoning + value.output : value[metric];
+export const metricLabels: Record<TokenMetric, string> = {
+  total: "总 token", cached_in: "缓存输入", uncached_in: "无缓存输入", reasoning: "思考", output: "输出（不含思考）",
+};
+export function tokens(value: Pick<Totals, Exclude<TokenMetric, "total">>, metric: TokenMetric) {
+  return metric === "total" ? value.cached_in + value.uncached_in + value.reasoning + value.output : value[metric];
+}
+
 export function modelColor(key: string) {
   let hash = 2166136261;
   for (let index = 0; index < key.length; index++) hash = Math.imul(hash ^ key.charCodeAt(index), 16777619);
-  return `hsl(${(hash >>> 0) % 360} 67% 52%)`;
+  return `color-mix(in srgb, hsl(${(hash >>> 0) % 360} 56% 51%) 78%, var(--nk-text))`;
 }
 
 export interface ChartSeries {
-  key: string; label: string; detail?: string;
+  key: string;
+  label: string;
+  detail?: string;
   points: { at_ms: number; value: number }[];
 }
 
-/** Shared renderer: model ranges are exclusive; search ledger ranges include the end timestamp. */
-export function UsageLineChart(props: {
-  from_ms: number; to_ms: number; bucket_ms: number; inclusiveEnd?: boolean;
-  series: ChartSeries[]; metricLabel: string; label: string;
-}) {
-  let canvas!: HTMLCanvasElement;
-  let width = 800;
-  const height = 300;
-  const padding = { left: 68, right: 20, top: 25, bottom: 58 };
+interface ChartProps {
+  from_ms: number;
+  to_ms: number;
+  bucket_ms: number;
+  inclusiveEnd?: boolean;
+  series: ChartSeries[];
+  metricLabel: string;
+  label: string;
+}
+
+const shortTime = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+});
+const axisNumber = new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 2 });
+const number = new Intl.NumberFormat("zh-CN");
+
+function plotData(props: ChartProps) {
+  const grid = chartBuckets(props);
+  let maximum = 1;
+  const lines = props.series.map(({ key, label, detail, points }) => {
+    const values = grid.values(points);
+    for (const value of values) maximum = Math.max(maximum, value);
+    return { label, detail, color: modelColor(key), values };
+  });
+  const step = Math.ceil(maximum / 4);
+  const ticks = Math.ceil(maximum / step);
+  const ceiling = ticks * step;
+  const minutes = props.bucket_ms / 60_000;
+  const duration = minutes % 60 === 0 ? `${minutes / 60} 小时` : `${minutes} 分钟`;
+  return { grid, lines, ticks, step, ceiling, duration, metric: props.metricLabel };
+}
+
+/** Keep the paths and axis static while the cursor moves. The SVG scales with its container. */
+function Trend(props: { chart: ChartProps }) {
+  const { grid, lines, ceiling, ticks, step, duration, metric } = plotData(props.chart);
   const helpId = createUniqueId();
-  const [hover, setHover] = createSignal<number | null>(null);
-  const [revision, setRevision] = createSignal(0);
-  const buckets = createMemo(() => {
-    const start = Math.floor(props.from_ms / props.bucket_ms) * props.bucket_ms;
-    const span = (props.to_ms - start) / props.bucket_ms;
-    return { start, count: Math.max(1, props.inclusiveEnd ? Math.floor(span) + 1 : Math.ceil(span)) };
+  const [cursor, setCursor] = createSignal<number | null>(null);
+  const readout = createMemo(() => {
+    const index = cursor();
+    if (index === null) return;
+    const start = grid.start(index);
+    const end = grid.end(index);
+    const closed = props.chart.inclusiveEnd && index === grid.count - 1;
+    const interval = start === end ? shortTime.format(start)
+      : `${shortTime.format(start)} – ${shortTime.format(end)}（${closed ? "含" : "不含"}结束）`;
+    let description = interval;
+    const values = lines.map((line) => {
+      const value = number.format(line.values[index]);
+      description += `，${line.label} ${value}`;
+      return value;
+    });
+    return { interval, values, description, left: `${grid.position(index) * 100}%` };
   });
-  const series = createMemo(() => props.series.map((line) => {
-    const values = new Array<number>(buckets().count).fill(0);
-    for (const point of line.points) {
-      const index = Math.floor((point.at_ms - buckets().start) / props.bucket_ms);
-      if (index >= 0 && index < values.length) values[index] = point.value;
+
+  function path(values: Float64Array) {
+    let d = "";
+    for (let index = 0; index < values.length; index++) {
+      // A run of empty buckets only needs its first and last vertices.
+      if (values[index] === 0 && values[index - 1] === 0 && values[index + 1] === 0) continue;
+      const x = (grid.position(index) * 1000).toFixed(2);
+      const y = ((1 - values[index] / ceiling) * 200).toFixed(2);
+      d += `${index ? "L" : "M"}${x} ${y}`;
     }
-    return { ...line, values };
-  }));
-  const bucketStart = (index: number) => buckets().start + index * props.bucket_ms;
-  const time = (index: number) => Math.max(props.from_ms, bucketStart(index));
-  const shortTime = (at: number) => new Date(at).toLocaleString(undefined, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
-  const plotWidth = () => Math.max(1, width - padding.left - padding.right);
-  const x = (index: number) => padding.left + (buckets().count === 1 ? 0.5 : (time(index) - props.from_ms) / Math.max(1, props.to_ms - props.from_ms)) * plotWidth();
-  function draw() {
-    const context = canvas?.getContext("2d"); if (!context) return;
-    const scale = window.devicePixelRatio || 1;
-    canvas.width = Math.round(width * scale); canvas.height = Math.round(height * scale);
-    context.setTransform(scale, 0, 0, scale, 0, 0);
-    const css = getComputedStyle(canvas);
-    const text = css.getPropertyValue("--nk-text-muted").trim();
-    const border = css.getPropertyValue("--nk-border").trim();
-    const plotHeight = height - padding.top - padding.bottom;
-    let maximum = 1;
-    for (const line of series()) for (const value of line.values) maximum = Math.max(maximum, value);
-    const tickStep = Math.max(1, Math.ceil(maximum / 4));
-    maximum = Math.ceil(maximum / tickStep) * tickStep;
-    const tickCount = maximum / tickStep;
-    context.font = "11px system-ui"; context.textBaseline = "middle";
-    context.lineWidth = 1;
-    for (let tick = 0; tick <= tickCount; tick++) {
-      const y = padding.top + plotHeight * tick / tickCount;
-      context.strokeStyle = border; context.beginPath(); context.moveTo(padding.left, y); context.lineTo(width - padding.right, y); context.stroke();
-      context.fillStyle = text; context.textAlign = "right"; context.fillText((maximum - tick * tickStep).toLocaleString(), padding.left - 8, y, padding.left - 12);
-    }
-    context.fillStyle = text; context.textAlign = "left"; context.fillText(`${props.metricLabel} / 桶`, padding.left, 10);
-    const ticks = width < 520 ? 1 : 3;
-    for (let tick = 0; tick <= ticks; tick++) {
-      const at = props.from_ms + (props.to_ms - props.from_ms) * tick / ticks;
-      const position = padding.left + plotWidth() * tick / ticks;
-      context.textAlign = tick === 0 ? "left" : tick === ticks ? "right" : "center";
-      if (width < 520) {
-        context.fillText(new Date(at).toLocaleDateString(undefined, { month: "2-digit", day: "2-digit" }), position, height - 35);
-        context.fillText(new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }), position, height - 19);
-      } else context.fillText(shortTime(at), position, height - 26);
-    }
-    for (const line of series()) {
-      context.strokeStyle = modelColor(line.key); context.lineWidth = 2; context.beginPath();
-      for (let index = 0; index < line.values.length; index++) {
-        const y = padding.top + plotHeight * (1 - line.values[index] / maximum);
-        if (index === 0) context.moveTo(x(index), y); else context.lineTo(x(index), y);
-      }
-      context.stroke();
-      if (line.values.length === 1) { context.fillStyle = modelColor(line.key); context.beginPath(); context.arc(x(0), padding.top + plotHeight * (1 - line.values[0] / maximum), 3, 0, Math.PI * 2); context.fill(); }
-    }
-    if (hover() !== null) { context.strokeStyle = text; context.lineWidth = 1; context.setLineDash([4, 4]); context.beginPath(); context.moveTo(x(hover()!), padding.top); context.lineTo(x(hover()!), padding.top + plotHeight); context.stroke(); context.setLineDash([]); }
+    return d;
   }
-  function pointAt(event: PointerEvent) {
-    const rect = canvas.getBoundingClientRect();
-    const position = Math.max(0, Math.min(1, (event.clientX - rect.left - padding.left) / plotWidth()));
-    const at = props.from_ms + position * (props.to_ms - props.from_ms);
-    setHover(Math.max(0, Math.min(buckets().count - 1, Math.floor((at - buckets().start) / props.bucket_ms))));
+
+  function pointAt(event: PointerEvent & { currentTarget: HTMLDivElement }) {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    setCursor(grid.indexAt((event.clientX - bounds.left) / bounds.width));
   }
-  onMount(() => {
-    const resize = new ResizeObserver((entries) => { width = Math.max(1, entries[0]?.contentRect.width ?? 800); setRevision((value) => value + 1); });
-    resize.observe(canvas);
-    const theme = new MutationObserver(() => setRevision((value) => value + 1));
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    onCleanup(() => { resize.disconnect(); theme.disconnect(); });
-  });
-  createEffect(() => { revision(); series(); hover(); draw(); });
-  createEffect(() => { series(); props.from_ms; props.to_ms; props.metricLabel; setHover(null); });
-  return <figure class="admin-chart">
-    <figcaption>时间 × {props.metricLabel} · 每桶 {Math.round(props.bucket_ms / 60000)} 分钟</figcaption>
-    <p id={helpId} class="admin-note">悬停或轻触查看数值；键盘聚焦图表后用 ← → 切换时间桶，Home / End 跳至首尾。无调用的桶补零，横轴为本地时间。</p>
-    <canvas ref={canvas} class="admin-token-canvas" tabIndex={0} role="img" aria-label={props.label} aria-describedby={helpId}
-      onPointerDown={pointAt} onPointerMove={pointAt}
-      onPointerLeave={(event) => { if (event.pointerType === "mouse" && document.activeElement !== canvas) setHover(null); }}
-      onFocus={() => setHover((value) => value ?? 0)} onBlur={() => setHover(null)}
-      onKeyDown={(event) => {
-        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-        event.preventDefault();
-        setHover((value) => event.key === "Home" ? 0 : event.key === "End" ? buckets().count - 1 : Math.max(0, Math.min(buckets().count - 1, (value ?? 0) + (event.key === "ArrowLeft" ? -1 : 1))));
-      }} />
-    <ul class="admin-legend"><For each={props.series}>{(line) => <li><span class="admin-color-dot" style={{ background: modelColor(line.key) }} />{line.label}<Show when={line.detail}><small>({line.detail})</small></Show></li>}</For></ul>
-    <Show when={hover() !== null}><div class="admin-chart-values" aria-live="polite"><strong>{shortTime(time(hover()!))} — {shortTime(Math.min(props.to_ms, bucketStart(hover()!) + props.bucket_ms))}</strong><ul class="admin-legend"><For each={series()}>{(line) => <li><span class="admin-color-dot" style={{ background: modelColor(line.key) }} />{line.label}: <b>{(line.values[hover()!] ?? 0).toLocaleString()}</b></li>}</For></ul></div></Show>
-  </figure>;
+
+  function keyDown(event: KeyboardEvent) {
+    const current = cursor() ?? 0;
+    switch (event.key) {
+      case "ArrowLeft": case "ArrowDown": setCursor(Math.max(0, current - 1)); break;
+      case "ArrowRight": case "ArrowUp": setCursor(Math.min(grid.count - 1, current + 1)); break;
+      case "Home": setCursor(0); break;
+      case "End": setCursor(grid.count - 1); break;
+      case "Escape": setCursor(null); break;
+      default: return;
+    }
+    event.preventDefault();
+  }
+
+  return (
+    <figure class="admin-chart usage-trend">
+      <figcaption>
+        <span>{metric} · 每 {duration}</span>
+        <span class="admin-note">{readout()?.interval ?? "本地时间 · 无调用的时段按 0 显示"}</span>
+      </figcaption>
+      <div class="usage-plot">
+        <div class="usage-axis" aria-hidden="true">
+          <For each={Array.from({ length: ticks + 1 }, (_, tick) => ceiling - tick * step)}>
+            {(value) => <span>{axisNumber.format(value)}</span>}
+          </For>
+        </div>
+        <div class="usage-graph" tabIndex={0} role="slider" aria-label={props.chart.label} aria-describedby={helpId}
+          aria-valuemin={1} aria-valuemax={grid.count} aria-valuenow={(cursor() ?? 0) + 1}
+          aria-valuetext={readout()?.description}
+          onPointerDown={pointAt} onPointerMove={pointAt} onPointerCancel={() => setCursor(null)}
+          onPointerLeave={(event) => {
+            if (event.pointerType === "mouse" && document.activeElement !== event.currentTarget) setCursor(null);
+          }}
+          onFocus={() => setCursor((index) => index ?? 0)} onBlur={() => setCursor(null)} onKeyDown={keyDown}>
+          <svg viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true" fill="none">
+            <For each={Array.from({ length: ticks + 1 }, (_, tick) => tick * 200 / ticks)}>
+              {(y) => <line x1="0" x2="1000" y1={y} y2={y} stroke="var(--nk-border)" vector-effect="non-scaling-stroke" />}
+            </For>
+            <Show when={grid.count > 1}>
+              <For each={lines}>{(line) => (
+                <path d={path(line.values)} stroke={line.color} stroke-width="1.8" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+              )}</For>
+            </Show>
+          </svg>
+          <Show when={grid.count === 1}>
+            <For each={lines}>{(line) => (
+              <span class="usage-point" style={{ background: line.color, bottom: `${line.values[0] / ceiling * 100}%` }} />
+            )}</For>
+          </Show>
+          <Show when={readout()}>{(value) => <span class="usage-cursor" style={{ left: value().left }} />}</Show>
+        </div>
+        <div class="usage-timeline" aria-hidden="true">
+          <For each={[0, 1, 2, 3]}>{(tick) => (
+            <span>{shortTime.format(props.chart.from_ms + (props.chart.to_ms - props.chart.from_ms) * tick / 3)}</span>
+          )}</For>
+        </div>
+      </div>
+      <ul class="admin-legend">
+        <For each={lines}>{(line, i) => (
+          <li>
+            <span class="admin-color-dot" style={{ background: line.color }} />
+            {line.label}
+            <Show when={line.detail}><small>{line.detail}</small></Show>
+            <strong>{readout()?.values[i()]}</strong>
+          </li>
+        )}</For>
+      </ul>
+      <p class="admin-note" id={helpId}>悬停或轻触查看数值。聚焦后用 ← → 切换时段，Home / End 跳至首尾。</p>
+    </figure>
+  );
+}
+
+export function UsageLineChart(props: ChartProps) {
+  // Remount the plot and its cursor together when the metric, series or interval changes.
+  const snapshot = createMemo(() => ({ ...props }));
+  return <Show when={snapshot()} keyed>{(chart) => <Trend chart={chart} />}</Show>;
 }
 
 export function TokenChart(props: { stats: Stats; models: ModelStats[]; metric: TokenMetric }) {
@@ -124,6 +177,8 @@ export function TokenChart(props: { stats: Stats; models: ModelStats[]; metric: 
     key: model.key, label: model.model_label, detail: `${model.provider} / ${model.upstream_id}`,
     points: model.points.map((point) => ({ at_ms: point.at_ms, value: tokens(point, props.metric) })),
   })));
-  return <UsageLineChart from_ms={props.stats.from_ms} to_ms={props.stats.to_ms} bucket_ms={props.stats.bucket_ms}
-    series={series()} metricLabel={metricLabels[props.metric]} label={`各模型${metricLabels[props.metric]}时间图`} />;
+  return (
+    <UsageLineChart from_ms={props.stats.from_ms} to_ms={props.stats.to_ms} bucket_ms={props.stats.bucket_ms}
+      series={series()} metricLabel={metricLabels[props.metric]} label={`各模型${metricLabels[props.metric]}时间图`} />
+  );
 }

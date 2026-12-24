@@ -881,18 +881,20 @@ impl CodexAccount {
         Ok(true)
     }
 
-    pub async fn logout(&self, http: &reqwest::Client) -> OAuthResult<bool> {
+    pub async fn logout(&self, http: &reqwest::Client, client: &str) -> OAuthResult<bool> {
+        let mut inner = self.inner.lock().await;
+        // Another admin tab may have switched accounts while the confirmation was open.
+        if inner.saved.active.as_deref() != Some(client) {
+            return Err("当前账号已变更，请刷新后重新确认退出");
+        }
         self.cancel();
         self.connected.store(false, Ordering::Release);
-        let mut inner = self.inner.lock().await;
-        self.connected.store(false, Ordering::Release);
         let mut revoked = true;
-        let active = inner.saved.active.clone();
         if let Some(registration) = inner
             .saved
             .registrations
             .iter_mut()
-            .find(|registration| Some(&registration.client_id) == active.as_ref())
+            .find(|registration| registration.client_id == client)
         {
             if let Some(credential) = registration.credential.take() {
                 revoked = false;
@@ -981,8 +983,11 @@ pub async fn cancel(State(state): State<AppState>) -> StatusCode {
     state.codex.cancel();
     StatusCode::NO_CONTENT
 }
-pub async fn logout(State(state): State<AppState>) -> Result<Json<AccountStatus>, ApiError> {
-    state.codex.logout(&state.http).await.map_err(api_error)?;
+pub async fn logout(
+    State(state): State<AppState>,
+    JsonBody(request): JsonBody<SelectRequest>,
+) -> Result<Json<AccountStatus>, ApiError> {
+    state.codex.logout(&state.http, &request.client_id).await.map_err(api_error)?;
     Ok(Json(state.codex.status().await))
 }
 pub async fn remove_account(
@@ -1226,7 +1231,7 @@ mod tests {
         }
         // A registration without tokens survives restart and does not become usable.
         account.inner.lock().await.saved.registrations[0].credential = None;
-        account.logout(&reqwest::Client::new()).await.unwrap();
+        account.logout(&reqwest::Client::new(), "issued-client").await.unwrap();
         let restored = CodexAccount::new(directory.path());
         assert!(!restored.connected());
         assert_eq!(restored.status().await.accounts.len(), 1);

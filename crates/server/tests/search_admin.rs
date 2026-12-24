@@ -357,7 +357,7 @@ async fn shared_binding_tracks_the_main_account_without_engine_credentials() {
         }
         if connected {
             let offline_http = reqwest::Client::builder().proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap()).build().unwrap();
-            app.state.codex.logout(&offline_http).await.unwrap();
+            app.state.codex.logout(&offline_http, "test-client").await.unwrap();
             assert!(!app.state.codex.connected());
             let catalog: Vec<Value> = app.client.get(app.url("/api/admin/search/services")).send().await.unwrap().json().await.unwrap();
             assert_eq!(catalog.iter().find(|service| service["id"] == id).unwrap()["connected"], false);
