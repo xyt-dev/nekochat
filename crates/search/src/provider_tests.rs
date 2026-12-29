@@ -6,6 +6,38 @@ fn completed(items: serde_json::Value) -> String {
 }
 
 #[test]
+fn only_unpinned_subscription_search_needs_the_account_catalog() {
+    assert_eq!(fixed_gpt_model(AuthMode::SharedChatgpt, None), None);
+    for mode in [AuthMode::SharedChatgpt, AuthMode::ApiKey] {
+        assert_eq!(fixed_gpt_model(mode, Some("chosen-model")), Some("chosen-model"));
+    }
+    assert!(fixed_gpt_model(AuthMode::ApiKey, None).is_some());
+}
+
+#[test]
+fn subscription_search_respects_capabilities_and_current_account_order() {
+    let first = br#"{"models":[
+        {"slug":"hidden","visibility":"hide","supports_search_tool":true},
+        {"slug":"chat-only","visibility":"list","supports_search_tool":false},
+        {"slug":"unknown","visibility":"list"},
+        {"slug":"","visibility":"list","supports_search_tool":true},
+        {"slug":"z-first","visibility":"list","supports_search_tool":true},
+        {"slug":"a-next","visibility":"list","supports_search_tool":true}
+    ]}"#;
+    let second = br#"{"models":[{"slug":"other-plan","visibility":"list","supports_search_tool":true}]}"#;
+    assert_eq!(subscription_model(first).unwrap(), "z-first");
+    assert_eq!(subscription_model(second).unwrap(), "other-plan");
+}
+
+#[test]
+fn subscription_search_never_guesses_a_model_when_discovery_fails() {
+    for catalog in [r#"{"models":[]}"#, r#"{"models":[{"slug":"chat-only","visibility":"list"}]}"#] {
+        assert_eq!(subscription_model(catalog.as_bytes()).unwrap_err().code(), "provider_resource_unavailable");
+    }
+    assert_eq!(subscription_model(br#"{"data":[]}"#).unwrap_err().code(), "invalid_provider_response");
+}
+
+#[test]
 fn generated_answers_and_markdown_links_are_not_search_proof() {
     let text = json!({"type":"message","content":[{"type":"output_text","text":"See [Example](https://example.com)","annotations":[{"type":"url_citation","url":"https://example.com","title":"Example"}]}]});
     assert!(normalize_gpt(&completed(json!([text])),"test",5).is_err());

@@ -225,7 +225,11 @@ impl SearchTurn {
         let usage = match &outcome {
             Some(Ok(Evidence::Search(result))) => serde_json::to_value(&result.usage).ok(),
             Some(Ok(Evidence::Fetch(result))) => serde_json::to_value(&result.usage).ok(),
-            _ => None,
+            Some(Err(cause)) => {
+                tracing::warn!(request = %request_id, operation = name, cause = *cause, "search tool failed");
+                None
+            }
+            None => None,
         };
         let record = SearchUsageRecord {
             id: request_id, at_ms: now_ms(), service_id: self.service_id.clone(),

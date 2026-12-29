@@ -179,7 +179,7 @@ OpenAI 侧的授权需在 [ChatGPT 设置](https://chatgpt.com/settings/usage) �
 1. 按上方运行步骤设置两个不同的环境变量并复制 `crates/search/config.example.toml` 到 `crates/search/config.toml`。默认仅监听 `127.0.0.1:10011`，数据保存在项目下的 `data/search-engine/`，目录应限制访问权限。
 2. 默认只需启动项目的 `nekochat serve --config config.toml`，底座会先启动。需要单独运行时使用 `cargo run -p nekochat-search -- --config crates/search/config.toml`，此时 Web 加 `--no-local-search`；单独构建时可复制整个 `crates/search` 目录，其依赖不继承主工作区。
 3. 在 `/admin` → **搜索服务** 填入后端地址、两种令牌和预算，再保存。**测试已保存连接**只验证运行与管理授权，不调用收费搜索。远程部署使用 HTTPS；委托订阅访问凭据只允许 HTTPS 或明确的本机回环 HTTP，不经环境代理或重定向。
-4. 新建 DeepSeek Search / Fetch 服务并填写官方 API key，或新建 GPT Web Search 服务。GPT 默认**复用本站已连接的 ChatGPT 订阅**，在「账号连接」登录、选择与退出，不需要第二次登录。填写该账号实际获准使用的搜索模型；显式选择 API key 模式才按 OpenAI API 计费，绝不自动切换账单来源。
+4. 新建 DeepSeek Search / Fetch 服务并填写官方 API key，或新建 GPT Web Search 服务。GPT 默认**复用本站已连接的 ChatGPT 订阅**，在「账号连接」登录、选择与退出，不需要第二次登录。订阅搜索的模型留空时，每次按当前账号的官方目录顺序选择第一个可见且明确支持搜索的模型；找不到时停止搜索。如需固定模型，填写该账号获准使用的模型标识。只有显式选择 API key 模式才按 OpenAI API 计费，绝不自动切换账单来源。
 5. 在**角色管理**为角色选择一个已启用、已连接的搜索服务。未绑定的角色没有搜索工具；普通用户不能覆盖服务、模型、密钥或绑定。已绑定服务离线时编辑器保留原选择，不会静默解除，重新分配必须明确保存。
 
 服务 API key 保存在底座的私密 `0600` 数据文件；管理接口只返回是否配置，不回读原值。连接令牌保存在 Nekochat 的本地设置中，因此数据库、WAL/SHM、底座数据与备份都必须限制权限。GPT 订阅凭据仍只有现有 SIWC 管理器负责保存与刷新，底座只接收单次请求的短期 access token，不保存 refresh/id token，也不执行授权或刷新。浏览器不直接访问底座，不会拿到这些凭据。
