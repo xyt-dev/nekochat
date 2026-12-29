@@ -552,7 +552,7 @@ pre,
 
 .debug > span { white-space: nowrap; }
 .generating[data-state="reconnecting"], .generating[data-state="stopping"] { color: var(--nk-orange); }
-.generating[data-state="connecting"] { color: var(--nk-text-muted); }
+.generating[data-state="connecting"], .generating[data-state="streaming"] { color: var(--nk-text-muted); font-size: 12px; }
 
 .c-green {
   color: var(--nk-green);

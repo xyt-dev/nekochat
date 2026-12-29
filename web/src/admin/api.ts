@@ -97,9 +97,27 @@ export interface SearchServiceWrite {
   name: string; kind: SearchServiceKind; enabled: boolean; auth_mode: SearchAuthMode;
   model?: string | null; api_key?: string; clear_api_key?: boolean;
 }
+export type SearchMode = "parallel" | "sequential" | "fallback";
+export interface SearchHelper {
+  model_id: string; effort: string | null; threshold_tokens: number; max_tokens: number; prompt: string; fallback: boolean;
+}
+export interface SearchGroupSpec {
+  name: string; enabled: boolean; mode: SearchMode; engines: { service_id: string; limit: number }[];
+  max_results: number; search_budget: number; fetch_budget: number; timeout_secs: number;
+  degrade: boolean; helper: SearchHelper | null;
+}
+export interface SearchGroup extends SearchGroupSpec {
+  id: string; connected: boolean; implicit: boolean; bound_roles: number;
+}
+export interface SearchGroupResponse {
+  sources: SearchSource[]; summary: string | null; elapsed_ms: number;
+  attempts: { service_id: string; status: string; count: number }[];
+  helper_status: "off" | "skipped" | "complete" | "fallback";
+}
 export interface SearchUsage {
   requests: number; cached_in: number; uncached_in: number; output: number; reasoning: number;
   cost: { amount: number; currency: string } | null;
+  elapsed_ms?: number;
 }
 export interface SearchSource {
   id: string; title: string; url: string; snippet: string; summary?: string | null;
@@ -172,6 +190,10 @@ export interface AdminApi {
   saveSearchService(serviceId: string | null, body: SearchServiceWrite, signal?: AbortSignal): Promise<SearchService>;
   deleteSearchService(serviceId: string, signal?: AbortSignal): Promise<void>;
   testSearchService(serviceId: string, query: string, signal?: AbortSignal): Promise<SearchResponse>;
+  searchGroups(signal?: AbortSignal): Promise<SearchGroup[]>;
+  saveSearchGroup(groupId: string | null, body: SearchGroupSpec, signal?: AbortSignal): Promise<SearchGroup>;
+  deleteSearchGroup(groupId: string, signal?: AbortSignal): Promise<void>;
+  testSearchGroup(groupId: string, query: string, signal?: AbortSignal): Promise<SearchGroupResponse>;
   searchUsage(from: number, to: number, signal?: AbortSignal): Promise<SearchUsageDashboard>;
 }
 
@@ -240,6 +262,10 @@ export function createAdminApi(onAccessError: (status: number) => void): AdminAp
     saveSearchService: (serviceId, body, signal) => request<SearchService>(`/search/services${serviceId ? `/${id(serviceId)}` : ""}`, serviceId ? "PUT" : "POST", body, signal),
     deleteSearchService: (serviceId, signal) => request<void>(`/search/services/${id(serviceId)}`, "DELETE", undefined, signal),
     testSearchService: (serviceId, query, signal) => request<SearchResponse>(`/search/services/${id(serviceId)}/test`, "POST", { query }, signal),
+    searchGroups: (signal) => request<SearchGroup[]>("/search/groups", "GET", undefined, signal),
+    saveSearchGroup: (groupId, body, signal) => request<SearchGroup>(`/search/groups${groupId ? `/${id(groupId)}` : ""}`, groupId ? "PUT" : "POST", body, signal),
+    deleteSearchGroup: (groupId, signal) => request<void>(`/search/groups/${id(groupId)}`, "DELETE", undefined, signal),
+    testSearchGroup: (groupId, query, signal) => request<SearchGroupResponse>(`/search/groups/${id(groupId)}/test`, "POST", { query }, signal),
     searchUsage: (from, to, signal) => request<SearchUsageDashboard>(`/search/usage?${new URLSearchParams({ from_ms: String(from), to_ms: String(to) })}`, "GET", undefined, signal),
   };
 }

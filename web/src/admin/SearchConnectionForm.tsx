@@ -51,8 +51,8 @@ export function SearchConnectionForm(props: { state: SearchConnectionState }) {
     <section class="admin-card" aria-labelledby="search-connection-title">
       <div class="admin-section-heading">
         <div>
-          <h2 id="search-connection-title">搜索引擎</h2>
-          <p class="admin-note">本站后端连接独立搜索引擎。启用后，可为角色绑定搜索服务。</p>
+          <h2 id="search-connection-title">连接设置</h2>
+          <p class="admin-note">连接独立搜索服务后，可添加引擎、创建组合并绑定角色。停用不会删除原配置。</p>
         </div>
         <button type="button" disabled={state.locked()} onClick={reload}>
           {state.activity() === "reload" ? "读取中…" : "重新读取"}
@@ -87,7 +87,8 @@ export function SearchConnectionForm(props: { state: SearchConnectionState }) {
             </div>
             <p class="admin-note">两种令牌须不同。留空保留，不会回显；清除前请先关闭角色搜索。</p>
             <details>
-              <summary>请求超时与调用上限</summary>
+              <summary>全局超时与单引擎默认上限</summary>
+              <p class="admin-note">连接超时是所有请求的上限。以下次数和条数仅适用于自动生成的单引擎组合；自定义组合单独设置。</p>
               <div class="admin-form-grid">
                 <label>
                   请求超时（秒，1–180）
@@ -95,12 +96,12 @@ export function SearchConnectionForm(props: { state: SearchConnectionState }) {
                     onInput={(event) => form.update({ timeout_secs: event.currentTarget.value })} />
                 </label>
                 <label>
-                  每轮最多调用（1–8 次）
+                  每轮搜索和读取共用（1–8 次）
                   <input name="search-max-calls" type="number" min="1" max="8" required value={form.value().max_calls_per_turn}
                     onInput={(event) => form.update({ max_calls_per_turn: event.currentTarget.value })} />
                 </label>
                 <label>
-                  每次最多返回（1–10 条）
+                  每次搜索最多返回（1–10 条）
                   <input name="search-max-results" type="number" min="1" max="10" required value={form.value().max_results}
                     onInput={(event) => form.update({ max_results: event.currentTarget.value })} />
                 </label>

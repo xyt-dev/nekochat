@@ -71,6 +71,9 @@ struct UsageMetadata<'a> {
     uncached_in: u64,
     output: u64,
     reasoning: u64,
+    // Detail-only; keep rejecting nonnumeric fields and older records remain readable.
+    #[serde(rename = "elapsed_ms")]
+    _elapsed_ms: Option<u64>,
     #[serde(borrow)]
     cost: Option<MoneyMetadata<'a>>,
 }

@@ -28,6 +28,30 @@ async fn consumer_client_drives_real_engine_crud_and_runtime_catalog() {
 }
 
 #[tokio::test]
+async fn expanded_search_can_read_fifty_full_multibyte_sources_without_relaxing_small_requests() {
+    use axum::routing::post;
+    use nekochat_search::{SearchRequest, SearchResponse, SearchSource, SearchUsage};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = SearchClient::new(&format!("http://{}", listener.local_addr().unwrap()), "runtime", Duration::from_secs(10)).unwrap();
+    let router = Router::new().route("/v1/search", post(|| async {
+        let sources = (1..=50).map(|n| SearchSource {
+            id: format!("s{n}"), title: format!("Page {n}"), url: format!("https://example.org/{n}"),
+            snippet: String::new(), summary: None, content: Some("猫".repeat(16_000)), published_at: None,
+        }).collect();
+        axum::Json(SearchResponse { query: "test".into(), sources, summary: None, retrieved_at_ms: 1,
+            usage: SearchUsage { requests: 1, ..Default::default() } })
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap(); });
+    let mut request = SearchRequest { request_id: uuid::Uuid::new_v4().to_string(),
+        service_id: uuid::Uuid::new_v4().to_string(), query: "test".into(), limit: 50 };
+    let result = client.search(&request).await.unwrap();
+    assert_eq!(result.sources[49].content.as_ref().unwrap().chars().count(), 16_000);
+    request.limit = 10;
+    assert_eq!(client.search(&request).await.unwrap_err().code(), "provider_response_too_large");
+    server.abort();
+}
+
+#[tokio::test]
 async fn client_never_follows_redirects_or_returns_upstream_freeform_errors() {
     let hits = Arc::new(AtomicUsize::new(0));
     let sink_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

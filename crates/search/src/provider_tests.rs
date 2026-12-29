@@ -82,6 +82,9 @@ fn incomplete_and_failed_streams_never_become_successful_searches() {
     let error = normalize_gpt(&failed,"test",5).unwrap_err();
     assert_eq!(error.status(),429);
     assert!(!error.to_string().contains("secret-token"));
+    let sharing = format!("{item}data: {{\"type\":\"error\",\"error\":{{\"code\":\"subscription_sharing_usage_limit_exceeded\",\"message\":\"secret\"}}}}\n\n");
+    let error = normalize_gpt(&sharing,"test",5).unwrap_err();
+    assert_eq!((error.status(), error.code()), (429, "provider_rate_limited"));
 }
 
 #[test]

@@ -22,6 +22,7 @@ let accountStreams = new Set<ReadableStreamDefaultController<Uint8Array>>();
 let turnStreams = new Set<ReadableStreamDefaultController<Uint8Array>>();
 let turnGets = 0;
 let liveSnapshotContent = "remote live";
+let liveSnapshotPhase: string | null | undefined;
 let modelPosts = 0;
 let accountConnections = 0;
 let accountConnected = Promise.withResolvers<void>();
@@ -74,6 +75,9 @@ const server = Bun.serve({
       views.set(view.id, view); notify(view.id);
       return Response.json({ id: view.id, title: view.title, character_id: view.character_id, updated_at: 2 });
     }
+    if (path === "/api/conversations/chat/turns/answer/stop" && request.method === "POST") {
+      return new Response(null, { status: 204 });
+    }
     if (path.endsWith("/turns")) {
       if (request.method === "POST") {
         modelPosts++; postRequested.resolve(); await postGate;
@@ -85,7 +89,7 @@ const server = Bun.serve({
       const id = decodeURIComponent(path.split("/").at(-2)!);
       const view = views.get(id);
       if (!view?.active_turn_id) return new Response(null, { status: 204 });
-      return stream(request, turnStreams, controller => controller.enqueue(encode("snapshot", { node: { ...answer, id: view.active_turn_id, content: liveSnapshotContent }, user_node: question, elapsed_ms: 100, reasoning_start_ms: null, reasoning_end_ms: null })));
+      return stream(request, turnStreams, controller => controller.enqueue(encode("snapshot", { node: { ...answer, id: view.active_turn_id, content: liveSnapshotContent }, user_node: question, elapsed_ms: 100, reasoning_start_ms: null, reasoning_end_ms: null, search_phase: liveSnapshotPhase })));
     }
     if (path === "/api/conversations" || path.startsWith("/api/conversations/")) {
       if (path === "/api/conversations" && failNextListRead) {
@@ -128,6 +132,7 @@ afterEach(() => {
   failNextListRead = false;
   postStatus = 200;
   liveSnapshotContent = "remote live";
+  liveSnapshotPhase = undefined;
 });
 afterAll(() => { globalThis.fetch = nativeFetch; server.stop(true); });
 
@@ -162,6 +167,85 @@ test("remote live generation attaches once and terminal history preserves local 
   assert.deepEqual(store.composerAttachments(), [attachment]);
   assert.deepEqual(store.editing(), { nodeId: question.id });
   assert.equal(modelPosts, 0);
+});
+
+test("search activity is separate from the reply and yields to reasoning, text and completion", async () => {
+  await login();
+  const sending = store.runTurn({ action: "send", content: "local" });
+  await reached(() => store.currentLive()?.started() === true);
+  const turn = store.currentLive()!;
+  const ordinary = turn.statusLabel();
+  turnEvent("search_progress", { phase: "searching", query: "private query" });
+  await reached(() => turn.searchPhase() === "searching");
+  assert.match(turn.statusLabel(), /搜索/);
+  assert.doesNotMatch(turn.statusLabel(), /private/);
+  turnEvent("search_progress", { phase: "constructor" });
+  await reached(() => turn.searchPhase() === null);
+  assert.equal(turn.statusLabel(), ordinary);
+  turnEvent("search_progress", { phase: "reading" });
+  await reached(() => turn.searchPhase() === "reading");
+  assert.match(turn.statusLabel(), /阅读/);
+  assert.equal(turn.content(), "");
+  assert.equal(turn.reasoning(), "");
+  turnEvent("reasoning", { t: "thinking" });
+  await reached(() => turn.reasoning() === "thinking");
+  assert.equal(turn.statusLabel(), ordinary);
+  turnEvent("search_progress", { phase: "summarizing" });
+  await reached(() => turn.searchPhase() === "summarizing");
+  assert.match(turn.statusLabel(), /整理/);
+  turnEvent("search_progress", { phase: "synthesizing" });
+  await reached(() => turn.searchPhase() === "synthesizing");
+  assert.match(turn.statusLabel(), /回答/);
+  turnEvent("text", { t: "partial" });
+  await reached(() => turn.content() === "partial");
+  assert.equal(turn.statusLabel(), ordinary);
+  turnEvent("search_progress", { phase: "searching" });
+  await reached(() => turn.searchPhase() === "searching");
+  views.set("chat", { ...initial(), leaf_id: answer.id, nodes: [question, answer] });
+  turnEvent("done", { node: answer });
+  for (const controller of turnStreams) controller.close();
+  turnStreams.clear();
+  await sending;
+  assert.equal(store.currentLive(), undefined);
+  assert.equal(turn.searchPhase(), null);
+  assert.deepEqual(store.path().at(-1), answer);
+});
+
+test("switching conversations drops activity and reattaching restores only the current snapshot phase", async () => {
+  await login();
+  views.set("other", { ...initial(), id: "other", active_turn_id: "other-reply" });
+  views.set("chat", { ...initial(), active_turn_id: answer.id });
+  liveSnapshotPhase = "reading";
+  notify("chat");
+  await reached(() => store.currentLive()?.searchPhase() === "reading");
+  const previous = store.currentLive()!;
+  liveSnapshotPhase = null;
+  await store.openConversation("other", false);
+  await reached(() => store.currentLive()?.started() === true);
+  assert.equal(previous.observer.signal.aborted, true);
+  assert.equal(store.currentLive()?.searchPhase(), null);
+  liveSnapshotPhase = "summarizing";
+  await store.openConversation("chat", false);
+  await reached(() => store.currentLive()?.started() === true);
+  assert.equal(store.currentLive()?.searchPhase(), "summarizing");
+  assert.equal(store.currentLive()?.content(), "remote live");
+  assert.equal(modelPosts, 0);
+});
+
+test("stop suppresses late activity and snapshot updates until the terminal event", async () => {
+  await login();
+  liveSnapshotPhase = "searching";
+  views.set("chat", { ...initial(), active_turn_id: answer.id }); notify("chat");
+  await reached(() => store.currentLive()?.started() === true);
+  const turn = store.currentLive()!;
+  assert.equal(turn.searchPhase(), "searching");
+  await store.stopTurn();
+  assert.equal(turn.searchPhase(), null);
+  turnEvent("search_progress", { phase: "reading" });
+  turnEvent("snapshot", { node: answer, user_node: question, elapsed_ms: 120, reasoning_start_ms: null, reasoning_end_ms: null, search_phase: "synthesizing" });
+  await reached(() => turn.content() === answer.content);
+  assert.equal(turn.searchPhase(), null);
+  assert.match(turn.statusLabel(), /停止/);
 });
 
 test("an in-flight authoritative snapshot cannot overwrite a newer live terminal event", async () => {
@@ -342,6 +426,8 @@ test("an empty upstream failure remains visible after its account terminal recon
   views.set("chat", { ...initial(), active_turn_id: answer.id }); notify("chat");
   await reached(() => store.currentLive()?.started() === true);
   const failed = store.currentLive()!;
+  turnEvent("search_progress", { phase: "reading" });
+  await reached(() => failed.searchPhase() === "reading");
   views.set("chat", { ...initial(), title: "Failed" });
   turnEvent("error", { message: "upstream rejected the request", node: null });
   for (const controller of turnStreams) controller.close(); turnStreams.clear();
@@ -350,6 +436,8 @@ test("an empty upstream failure remains visible after its account terminal recon
   await store.resumeActiveTurn();
   assert.equal(store.currentLive(), failed);
   assert.equal(store.currentLive()?.error(), "upstream rejected the request");
+  assert.equal(failed.searchPhase(), null);
+  assert.equal(failed.statusLabel(), "");
   assert.equal(store.conv()?.active_turn_id, null);
   assert.equal(store.currentLive()?.content(), "");
   assert.equal(store.composerText(), "draft");

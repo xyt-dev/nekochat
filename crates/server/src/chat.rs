@@ -60,6 +60,10 @@ pub enum Action {
     Regenerate,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchPhase { Searching, Reading, Summarizing, Synthesizing }
+
 /// Transport-neutral events; future adapters receive the actual resource reference.
 pub enum TurnEvent {
     Start {
@@ -70,6 +74,7 @@ pub enum TurnEvent {
         character_avatar: Option<String>,
     },
     Reasoning(String),
+    SearchProgress(SearchPhase),
     Chunk(ResourceChunk),
     Snapshot {
         node: Arc<Node>,
@@ -77,6 +82,7 @@ pub enum TurnEvent {
         elapsed_ms: u64,
         reasoning_start_ms: Option<u64>,
         reasoning_end_ms: Option<u64>,
+        search_phase: Option<SearchPhase>,
     },
     Done(Arc<Node>),
     Error {
@@ -601,6 +607,8 @@ fn http_event(value: &TurnEvent) -> Event {
         elapsed_ms: u64,
         reasoning_start_ms: Option<u64>,
         reasoning_end_ms: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        search_phase: Option<SearchPhase>,
     }
     #[derive(Serialize)]
     struct Error<'a> {
@@ -636,6 +644,7 @@ fn http_event(value: &TurnEvent) -> Event {
             elapsed_ms,
             reasoning_start_ms,
             reasoning_end_ms,
+            search_phase,
         } => {
             let user_node = match start.as_deref() {
                 Some(TurnEvent::Start { user_node, .. }) => user_node.as_ref().map(NodeView::from),
@@ -649,10 +658,12 @@ fn http_event(value: &TurnEvent) -> Event {
                     elapsed_ms: *elapsed_ms,
                     reasoning_start_ms: *reasoning_start_ms,
                     reasoning_end_ms: *reasoning_end_ms,
+                    search_phase: *search_phase,
                 },
             )
         }
         TurnEvent::Reasoning(text) => encode("reasoning", Text { t: text }),
+        TurnEvent::SearchProgress(phase) => encode("search_progress", serde_json::json!({ "phase": phase })),
         TurnEvent::Chunk(ResourceChunk::Text(text)) => encode("text", Text { t: text }),
         TurnEvent::Chunk(ResourceChunk::Sticker(resource)) => encode(
             "text",
@@ -941,7 +952,7 @@ impl Turn {
             }
             let mut results = Vec::with_capacity(requested.len());
             for call in requested {
-                let output = match search.execute(&call, &self.store, generation).await {
+                let output = match search.execute(&call, generation).await {
                     Ok(output) => output,
                     Err(SearchFailure::Cancelled) => break 'rounds cancelled(generation),
                     Err(SearchFailure::Failed(error)) => break 'rounds End::Failed(error),
@@ -950,7 +961,8 @@ impl Turn {
             }
             exchange.results = results;
             search.context.history.push(exchange);
-            if search.exhausted() { search.context.definitions.clear(); }
+            search.refresh_tools();
+            generation.search_phase(SearchPhase::Synthesizing);
         };
         for chunk in filter.finish() { generation.chunk(chunk); }
         end

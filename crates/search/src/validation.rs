@@ -5,7 +5,9 @@ use url::{Host, Url};
 pub(crate) fn uuid(value: &str) -> Result<(),SearchError> {
     uuid::Uuid::parse_str(value).map(|_| ()).map_err(|_| SearchError::new(400,"invalid_request_or_service_id"))
 }
-pub(crate) fn public_url(raw: &str) -> Result<Url,SearchError> {
+/// Validate a public source before exposing it as evidence or authorizing a read.
+/// This is syntactic validation; readers must also check resolved addresses.
+pub fn public_url(raw: &str) -> Result<Url,SearchError> {
     let bad = || SearchError::new(400,"public_http_url_required");
     if raw.len() > 8192 || raw.chars().any(|c| c.is_control() || c.is_whitespace()) { return Err(bad()); }
     let url = Url::parse(raw).map_err(|_| bad())?;

@@ -1,9 +1,10 @@
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import type { Character, Settings } from "./api";
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import type { Character, SearchGroup, Settings } from "./api";
 import type { CatalogProps } from "./catalog";
 import { ProfileAvatar } from "./AvatarInput";
 import { CharacterEditor } from "./CharacterEditor";
 import { bindingIssue } from "./characterDraft";
+import { groupLabel } from "./searchGroups";
 
 export function Roles(props: CatalogProps) {
   const [editing, setEditing] = createSignal<{ initial: Character | null } | null>(null);
@@ -13,7 +14,25 @@ export function Roles(props: CatalogProps) {
   const [query, setQuery] = createSignal("");
   const blocked = () => busy() || !!editing();
   let disposed = false;
-  onCleanup(() => { disposed = true; });
+  const controller = new AbortController();
+  onCleanup(() => { disposed = true; controller.abort(); });
+
+  // Search is optional. An unavailable engine must not block the rest of role management.
+  const [groups, setGroups] = createSignal<SearchGroup[]>([]);
+  const [searchStatus, setSearchStatus] = createSignal<"loading" | "ready" | "failed">("loading");
+  const groupNames = createMemo(() => new Map(groups().map((group) => [group.id, groupLabel(group, props.models)])));
+  async function loadGroups() {
+    setSearchStatus("loading");
+    try {
+      const items = await props.api.searchGroups(controller.signal);
+      if (disposed) return;
+      setGroups(items);
+      setSearchStatus("ready");
+    } catch {
+      if (!disposed) setSearchStatus("failed");
+    }
+  }
+  onMount(() => void loadGroups());
 
   // Keep the server's chat picker order, including its tie-breaks for equal sort values.
   const roles = createMemo(() => {
@@ -93,6 +112,7 @@ export function Roles(props: CatalogProps) {
       <Show when={editing()} keyed>{(draft) => (
         <CharacterEditor
           api={props.api} initial={draft.initial} models={props.models} providers={props.providers} packs={props.packs}
+          search={{ groups: groups(), status: searchStatus(), reload: loadGroups }}
           onCancel={() => setEditing(null)} onSaved={() => committed("角色已保存，下一轮生效")}
         />
       )}</Show>
@@ -140,7 +160,9 @@ export function Roles(props: CatalogProps) {
                 <span class="admin-badge">{issue || "聊天可用"}</span>
               </div>
               <p class="admin-note">
-                模型：{model?.display_name ?? (role.model_id ? "已下架" : "未绑定")} · 搜索：{role.search_service_id || "未绑定"}
+                模型：{model?.display_name ?? (role.model_id ? "已下架" : "未绑定")}
+                {" · "}搜索组合：{role.search_service_id ? groupNames().get(role.search_service_id)
+                  ?? (searchStatus() === "loading" ? "读取中…" : `保留原绑定 · ${role.search_service_id}`) : "未绑定"}
               </p>
               <p class="admin-note">
                 资源包：{role.resource_packs.map((id) => props.packs.find((pack) => pack.id === id)?.name ?? id).join("、") || "无"}

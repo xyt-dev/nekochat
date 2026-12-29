@@ -13,6 +13,10 @@ mod model_defaults;
 mod observation;
 pub mod providers;
 pub mod search;
+mod search_dispatch;
+mod search_groups;
+mod search_helper;
+mod search_run;
 pub mod state;
 pub mod web;
 
@@ -142,6 +146,9 @@ pub fn app_with_assets(state: AppState, assets: Arc<dyn WebAssets>) -> Router {
         .route("/api/admin/search/services", get(search::services).post(search::create_service))
         .route("/api/admin/search/services/{id}", put(search::update_service).delete(search::delete_service))
         .route("/api/admin/search/services/{id}/test", post(search::test_service))
+        .route("/api/admin/search/groups", get(search_groups::list).post(search_groups::create))
+        .route("/api/admin/search/groups/{id}", put(search_groups::update).delete(search_groups::delete))
+        .route("/api/admin/search/groups/{id}/test", post(search_run::test_group))
         .route("/api/admin/search/usage", get(search::usage))
         .route("/api/admin/providers", get(providers::list).post(providers::create))
         .route("/api/admin/providers/discover", post(admin::discover_provider))

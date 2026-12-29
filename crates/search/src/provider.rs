@@ -7,16 +7,15 @@ const DEEPSEEK_SEARCH: &str = "https://api.deepseek.com/v1/tools/search";
 const DEEPSEEK_FETCH: &str = "https://api.deepseek.com/v1/tools/fetch";
 const OPENAI_MODELS: &str = "https://api.openai.com/v1/models";
 const OPENAI_RESPONSES: &str = "https://api.openai.com/v1/responses";
-const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 
 pub(crate) fn http_builder() -> reqwest::ClientBuilder {
     Client::builder().retry(reqwest::retry::never()).redirect(reqwest::redirect::Policy::none())
-        .user_agent("nekochat-search/0.1.0").connect_timeout(std::time::Duration::from_secs(10))
+        .user_agent(concat!("nekochat-search/", env!("CARGO_PKG_VERSION"))).connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(120))
 }
-async fn successful(response: reqwest::Response) -> Result<Vec<u8>,SearchError> {
+async fn successful(response: reqwest::Response, max: usize) -> Result<Vec<u8>,SearchError> {
     if !response.status().is_success() { return Err(SearchError::http(response.status().as_u16())); }
-    bounded_body(response,MAX_RESPONSE).await
+    bounded_body(response,max).await
 }
 
 fn fixed_gpt_model(mode: AuthMode, configured: Option<&str>) -> Option<&str> {
@@ -50,7 +49,7 @@ pub(crate) async fn search(http: &Client, service: &Service, query: &str, limit:
         ServiceKind::Deepseek => {
             let key = service.api_key.as_deref().ok_or(SearchError::new(409,"service_not_connected"))?;
             let response = http.post(DEEPSEEK_SEARCH).bearer_auth(key).json(&json!({"query":query,"count":limit,"need_content":true})).send().await.map_err(SearchError::transport)?;
-            let bytes = successful(response).await?;
+            let bytes = successful(response,crate::search_response_limit(limit)).await?;
             let value = serde_json::from_slice(&bytes).map_err(|_| SearchError::new(502,"invalid_provider_response"))?;
             normalize_deepseek(value,query,limit)
         },
@@ -66,7 +65,7 @@ pub(crate) async fn search(http: &Client, service: &Service, query: &str, limit:
                 None => {
                     let response = http.get(OPENAI_MODELS).bearer_auth(credential)
                         .send().await.map_err(SearchError::transport)?;
-                    discovered = subscription_model(&successful(response).await?)?;
+                    discovered = subscription_model(&successful(response,crate::MAX_RESPONSE).await?)?;
                     &discovered
                 }
             };
@@ -82,7 +81,7 @@ pub(crate) async fn search(http: &Client, service: &Service, query: &str, limit:
             }
             let request = http.post(OPENAI_RESPONSES).bearer_auth(credential);
             let response = request.header("Accept","text/event-stream").json(&body).send().await.map_err(SearchError::transport)?;
-            let bytes = successful(response).await?;
+            let bytes = successful(response,crate::MAX_RESPONSE).await?;
             let stream = std::str::from_utf8(&bytes).map_err(|_| SearchError::new(502,"invalid_provider_response"))?;
             normalize_gpt(stream,query,limit)
         },
@@ -91,7 +90,7 @@ pub(crate) async fn search(http: &Client, service: &Service, query: &str, limit:
 pub(crate) async fn fetch(http: &Client, service: &Service, url: &str) -> Result<FetchResponse,SearchError> {
     if service.kind != ServiceKind::Deepseek { return Err(SearchError::new(400,"fetch_requires_deepseek")); }
     let response = http.post(DEEPSEEK_FETCH).bearer_auth(service.api_key.as_deref().ok_or(SearchError::new(409,"service_not_connected"))?).json(&json!({"url":url})).send().await.map_err(SearchError::transport)?;
-    let bytes = successful(response).await?;
+    let bytes = successful(response,crate::MAX_RESPONSE).await?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| SearchError::new(502,"invalid_provider_response"))?;
     normalize_deepseek_fetch(value,url)
 }
@@ -126,7 +125,7 @@ fn normalize_deepseek(value: Value, query: &str, limit: u32) -> Result<SearchRes
 fn provider_event_error(event: &Value) -> SearchError {
     let code = event["code"].as_str().or_else(|| event["error"]["code"].as_str()).or_else(|| event["response"]["error"]["code"].as_str()).unwrap_or("");
     match code {
-        "rate_limit_exceeded" | "usage_limit_reached" | "insufficient_quota" => SearchError::new(429,"provider_rate_limited"),
+        "rate_limit_exceeded" | "usage_limit_reached" | "insufficient_quota" | "subscription_sharing_usage_limit_exceeded" => SearchError::new(429,"provider_rate_limited"),
         "invalid_api_key" | "token_expired" | "authentication_error" => SearchError::new(502,"provider_authentication_failed"),
         "timeout" | "request_timeout" => SearchError::new(504,"provider_timeout"),
         _ => SearchError::new(502,"provider_failed"),

@@ -10,6 +10,15 @@ mod validation;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+pub use validation::public_url;
+
+const MAX_RESPONSE: usize = 2 * 1024 * 1024;
+
+// Fifty DeepSeek pages with 16k characters of multibyte text each can exceed
+// the ordinary 2 MiB cap on both sides of the engine. Keep smaller calls unchanged.
+fn search_response_limit(limit: u32) -> usize {
+    if limit > 10 { 8 * 1024 * 1024 } else { MAX_RESPONSE }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

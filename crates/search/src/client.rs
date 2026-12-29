@@ -35,7 +35,8 @@ impl SearchClient {
     pub async fn services(&self) -> Result<Vec<ServiceView>, SearchError> { self.request_json(Method::GET,"/v1/services",None).await }
     pub async fn search(&self, request: &SearchRequest) -> Result<SearchResponse, SearchError> {
         let body = serde_json::to_value(request).map_err(|_| SearchError::new(400,"invalid_search_request"))?;
-        self.request_json(Method::POST,"/v1/search",Some(&body)).await
+        let response = self.send(Method::POST,"/v1/search",Some(&body)).await?;
+        decode_json(response, crate::search_response_limit(request.limit)).await
     }
     /// Supplies caller-owned access only on this request, never on pooled-client defaults.
     pub async fn search_with_account(&self, request: &SearchRequest, access_token: &str) -> Result<SearchResponse, SearchError> {
@@ -51,8 +52,7 @@ impl SearchClient {
         credential.set_sensitive(true);
         let body = serde_json::to_value(request).map_err(|_| SearchError::new(400,"invalid_search_request"))?;
         let response = self.send_with_account(Method::POST,"/v1/search",Some(&body),Some(credential)).await?;
-        let bytes = bounded_body(response,2 * 1024 * 1024).await?;
-        serde_json::from_slice(&bytes).map_err(|_| SearchError::new(502,"invalid_engine_response"))
+        decode_json(response, crate::MAX_RESPONSE).await
     }
     pub async fn fetch(&self, request: &FetchRequest) -> Result<FetchResponse, SearchError> {
         let body = serde_json::to_value(request).map_err(|_| SearchError::new(400,"invalid_fetch_request"))?;
@@ -64,8 +64,7 @@ impl SearchClient {
     }
     pub async fn request_json<T: DeserializeOwned>(&self, method: Method, path: &str, body: Option<&Value>) -> Result<T, SearchError> {
         let response = self.send(method,path,body).await?;
-        let bytes = bounded_body(response,2 * 1024 * 1024).await?;
-        serde_json::from_slice(&bytes).map_err(|_| SearchError::new(502,"invalid_engine_response"))
+        decode_json(response, crate::MAX_RESPONSE).await
     }
     pub async fn delete(&self, path: &str) -> Result<(), SearchError> { self.send(Method::DELETE,path,None).await?; Ok(()) }
     async fn send(&self, method: Method, path: &str, body: Option<&Value>) -> Result<reqwest::Response, SearchError> {
@@ -117,6 +116,10 @@ impl SearchClient {
         }
         Ok(response)
     }
+}
+async fn decode_json<T: DeserializeOwned>(response: reqwest::Response, max: usize) -> Result<T, SearchError> {
+    let bytes = bounded_body(response, max).await?;
+    serde_json::from_slice(&bytes).map_err(|_| SearchError::new(502,"invalid_engine_response"))
 }
 
 pub(crate) async fn bounded_body(mut response: reqwest::Response, max: usize) -> Result<Vec<u8>,SearchError> {

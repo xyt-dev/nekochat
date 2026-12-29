@@ -304,6 +304,7 @@ async fn detached_observer_reconnects_without_repeating_search_or_model_requests
     state.release.notify_one();
     let result = tokio::time::timeout(Duration::from_secs(5), observer.text()).await.unwrap().unwrap();
     assert!(result.contains("event: done"), "{result}");
+    assert!(result.contains("\"search_phase\":\"searching\""), "{result}");
     assert_eq!(state.search_calls.load(Ordering::SeqCst), 1);
     assert_eq!(state.model_calls.load(Ordering::SeqCst), 2);
     assert_eq!(app.store.nodes(&conv).unwrap().len(), 2);

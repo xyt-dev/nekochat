@@ -261,7 +261,7 @@ export function Models(props: CatalogProps) {
           <div class="admin-section-heading">
             <div>
               <h2 id="models-title">已上架模型（{rows().length}）</h2>
-              <p class="admin-note">上架后可在角色设置中绑定模型。</p>
+              <p class="admin-note">上架后可绑定聊天角色，也可在<a href="#search">搜索服务</a>中选作整理结果的辅助模型。</p>
             </div>
             <div class="admin-actions">
               <button type="button" disabled={!preferred() || busy()} onClick={() => add()}>手动上架</button>
@@ -274,7 +274,7 @@ export function Models(props: CatalogProps) {
           <ListedModels rows={rows()} sites={sites()} busy={busy()} provider={filter()} selectProvider={setFilter}
             edit={(model) => setEditor({ modelId: model.id, initial: model })}
             remove={(model) => void list.remove(model,
-              `下架「${model.display_name}」？绑定它的角色将无法聊天，历史统计保留。`,
+              `下架「${model.display_name}」？绑定它的角色将无法聊天，历史统计保留。搜索组合仍在使用的辅助模型不能下架。`,
               () => props.api.deleteModel(model.id), "模型已下架",
             )} />
         </section>

@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import type { SearchResponse, SearchService } from "./api";
+import type { SearchGroup, SearchGroupResponse, SearchResponse, SearchService } from "./api";
 import type { SearchTestState } from "./searchSettings";
 import { UsageDetails } from "./SearchUsagePanel";
 
@@ -12,15 +12,34 @@ function citationUrl(value: string) {
   }
 }
 
-function SearchResult(props: { result: SearchResponse }) {
+const helperStates = {
+  off: "未启用", skipped: "未达到整理条件，已跳过", complete: "已整理", fallback: "整理失败，已使用原始结果",
+};
+const attempts: Record<string, string> = { complete: "成功", error: "失败", cancelled: "已取消", skipped: "已跳过" };
+
+function SearchResult(props: { result: SearchResponse | SearchGroupResponse; services: SearchService[] }) {
+  const { result } = props;
   return (
     <section class="admin-search-result" aria-label="真实搜索结果">
-      <p class="admin-note" role="status">
-        查询：{props.result.query} · {new Date(props.result.retrieved_at_ms).toLocaleString()}
-      </p>
-      <UsageDetails usage={props.result.usage} />
+      {"attempts" in result ? <>
+        <p role="status">耗时 {result.elapsed_ms} ms · 辅助模型：{helperStates[result.helper_status]}</p>
+        <div class="admin-actions">
+          <For each={result.attempts}>{(attempt) => (
+            <span class="admin-badge">
+              {props.services.find((item) => item.id === attempt.service_id)?.name ?? attempt.service_id}
+              {` · ${attempts[attempt.status] ?? attempt.status} · ${attempt.count} 条`}
+            </span>
+          )}</For>
+        </div>
+        <p class="admin-note">引擎返回条数为合并前统计。请求、token 与费用请查看「搜索用量」。</p>
+      </> : <>
+        <p class="admin-note" role="status">
+          查询：{result.query} · {new Date(result.retrieved_at_ms).toLocaleString()}
+        </p>
+        <UsageDetails usage={result.usage} />
+      </>}
       <Show when={props.result.summary}>
-        <h4>提供商生成的回答（非网页原文）</h4>
+        <h4>{"helper_status" in result && result.helper_status === "complete" ? "辅助模型整理结果" : "提供商生成的回答"}（非网页原文）</h4>
         <pre class="admin-search-text">{props.result.summary}</pre>
       </Show>
       <h4>来源（{props.result.sources.length}）</h4>
@@ -50,17 +69,19 @@ function SearchResult(props: { result: SearchResponse }) {
   );
 }
 
-export function SearchServiceTest(props: { service: SearchService; test: SearchTestState }) {
+export function SearchServiceTest(props: { service: SearchService | SearchGroup; services: SearchService[]; test: SearchTestState }) {
   const { service, test } = props;
-  const subscription = service.auth_mode === "shared_chatgpt";
+  const group = "engines" in service;
+  const subscription = !group && service.auth_mode === "shared_chatgpt";
   return (
     <details class="admin-search-test" onToggle={(event) => { if (!event.currentTarget.open) test.setConsent(false); }}>
-      <summary>真实搜索测试 · {subscription ? "消耗订阅额度" : "可能计费"}</summary>
+      <summary>{group ? "测试搜索组合 · 真实调用" : "真实搜索测试"} · {subscription ? "消耗订阅额度" : "可能计费"}</summary>
       <p class="admin-note">
-        将向提供商发送问题。失败也可能产生费用或消耗额度，不会自动重试或切换服务。
+        {group ? `按已保存的策略将搜索词发给相应引擎。${service.helper ? "达到整理条件还会将搜索词和结果发送给辅助模型。" : ""}各次请求分别计费或消耗订阅额度，失败也可能收费。`
+          : "将向提供商发送问题。失败也可能产生费用或消耗额度，不会自动重试或切换服务。"}
       </p>
       <Show when={service.enabled && service.connected} fallback={
-        <p class="admin-note">{!service.enabled ? "请先启用服务。" : subscription
+        <p class="admin-note">{group ? "请先启用组合并检查引擎及辅助模型的连接。" : !service.enabled ? "请先启用引擎。" : subscription
           ? <>请先完成<a href="#accounts">账号连接</a>，再刷新目录。</> : "请先配置 API key。"}</p>
       }>
         <form class="admin-editor" aria-busy={test.pending()} data-dirty={test.consent()}
@@ -74,7 +95,7 @@ export function SearchServiceTest(props: { service: SearchService; test: SearchT
             <label class="admin-check">
               <input type="checkbox" required checked={test.consent()}
                 onChange={(event) => test.setConsent(event.currentTarget.checked)} />
-              我确认发起本次真实搜索，并{subscription ? "消耗 ChatGPT 订阅额度" : "承担可能的 API 费用"}
+              我确认发起本次真实搜索，并{group ? "承担各项费用或订阅额度消耗" : subscription ? "消耗 ChatGPT 订阅额度" : "承担可能的 API 费用"}
             </label>
           </fieldset>
           <button type="submit" disabled={test.disabled() || !test.consent() || !test.query().trim()}>
@@ -83,7 +104,7 @@ export function SearchServiceTest(props: { service: SearchService; test: SearchT
         </form>
       </Show>
       <Show when={test.error()}><p class="admin-error" role="alert">{test.error()}</p></Show>
-      <Show when={test.result()}>{(result) => <SearchResult result={result()} />}</Show>
+      <Show when={test.result()} keyed>{(result) => <SearchResult result={result} services={props.services} />}</Show>
     </details>
   );
 }

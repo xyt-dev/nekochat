@@ -100,17 +100,21 @@ export interface StartEvent {
   character_avatar: string | null;
 }
 
+export type SearchPhase = "searching" | "reading" | "summarizing" | "synthesizing";
+
 export interface SnapshotEvent {
   node: NodeView;
   user_node: NodeView | null;
   elapsed_ms: number;
   reasoning_start_ms: number | null;
   reasoning_end_ms: number | null;
+  search_phase?: SearchPhase | null;
 }
 
 export type TurnEvent =
   | { type: "start"; data: StartEvent }
   | { type: "snapshot"; data: SnapshotEvent }
+  | { type: "search_progress"; data: { phase: SearchPhase } }
   | { type: "reasoning"; data: { t: string } }
   | { type: "text"; data: { t: string } }
   | { type: "done"; data: { node: NodeView } }
@@ -278,7 +282,7 @@ async function consumeTurn(response: Response, onEvent: (event: TurnEvent) => vo
   for await (const record of sseRecords(response.body)) {
     const type = record.event as TurnEvent["type"];
     switch (type) {
-      case "start": case "snapshot": case "reasoning": case "text": case "done": case "error":
+      case "start": case "snapshot": case "search_progress": case "reasoning": case "text": case "done": case "error":
         onEvent({ type, data: JSON.parse(record.data) } as TurnEvent);
     }
   }

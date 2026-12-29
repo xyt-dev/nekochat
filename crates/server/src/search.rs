@@ -20,6 +20,7 @@ use crate::state::AppState;
 pub struct SearchLimits {
     pub max_calls_per_turn: u32,
     pub max_results: u32,
+    pub timeout_secs: u64,
 }
 
 // Credentials are intentionally neither Debug nor part of the public connection view.
@@ -113,7 +114,11 @@ impl SearchBridge {
         let cached = self.cached.read().unwrap_or_else(|poison| poison.into_inner());
         if cached.invalid { return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "搜索连接配置不可用")); }
         let client = cached.clients.as_ref().ok_or_else(unconfigured)?.0.clone();
-        Ok((client, SearchLimits { max_calls_per_turn: cached.connection.max_calls_per_turn, max_results: cached.connection.max_results }))
+        Ok((client, SearchLimits {
+            max_calls_per_turn: cached.connection.max_calls_per_turn,
+            max_results: cached.connection.max_results,
+            timeout_secs: cached.connection.timeout_secs,
+        }))
     }
 
     fn admin(&self) -> Result<SearchClient, ApiError> {
@@ -155,16 +160,6 @@ impl SearchBridge {
         } else {
             client.search(request).await.map_err(engine_error)
         }
-    }
-
-    pub(crate) async fn validate_binding(&self, id: &str) -> Result<(), ApiError> {
-        service_id(id)?;
-        let (client, _) = self.runtime()?;
-        let services = self.catalog(&client).await?;
-        if !services.iter().any(|service| service.id == id && service.enabled && service.connected) {
-            return Err(ApiError::bad_request("搜索服务不存在、未启用或未连接"));
-        }
-        Ok(())
     }
 }
 
@@ -254,6 +249,11 @@ pub async fn create_service(State(state): State<AppState>, JsonBody(body): JsonB
 
 pub async fn update_service(State(state): State<AppState>, Path(id): Path<String>, JsonBody(body): JsonBody<ServiceWrite>) -> Result<Json<ServiceView>, ApiError> {
     let path = service_path(&id)?;
+    let _guard = state.search.mutations.lock().await;
+    if body.kind == nekochat_search::ServiceKind::Gpt && crate::search_groups::saved(&state).await?.values()
+        .any(|g| g.engines.iter().any(|e| e.service_id == id && e.limit > 10)) {
+        return Err(ApiError::new(StatusCode::CONFLICT, "请先把引用该引擎的组合结果数调至 10 条以内"));
+    }
     let body = serde_json::to_value(body).map_err(|_| ApiError::bad_request("搜索服务配置无效"))?;
     let service: ServiceView = state.search.admin()?.request_json(Method::PUT, &path, Some(&body)).await.map_err(engine_error)?;
     Ok(Json(state.search.effective_service(service)))
@@ -262,6 +262,9 @@ pub async fn update_service(State(state): State<AppState>, Path(id): Path<String
 pub async fn delete_service(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
     let path = service_path(&id)?;
     let _guard = state.search.mutations.lock().await;
+    if crate::search_groups::saved(&state).await?.values().any(|g| g.engines.iter().any(|e| e.service_id == id)) {
+        return Err(ApiError::new(StatusCode::CONFLICT, "引擎仍在搜索组合中，请先从组合移除"));
+    }
     let store = state.store.clone();
     if blocking(move || store.search_service_in_use(&id)).await? {
         return Err(ApiError::new(StatusCode::CONFLICT, "搜索服务仍被角色引用，请先解除绑定"));

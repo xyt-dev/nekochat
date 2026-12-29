@@ -233,6 +233,12 @@ pub async fn update_model(
     JsonBody(spec): JsonBody<ModelSpec>,
 ) -> Result<Json<ListedModel>, ApiError> {
     check_spec(&state, &spec).await?;
+    let _guard = state.search.mutations.lock().await;
+    for helper in crate::search_groups::saved(&state).await?.values().filter_map(|g| g.helper.as_ref()) {
+        if helper.model_id == id && crate::chat::resolve_effort(&spec.reasoning, helper.effort.clone()).is_err() {
+            return Err(ApiError::new(StatusCode::CONFLICT, "请先修改搜索组合中不兼容的辅助模型思考强度"));
+        }
+    }
     let store = state.store.clone();
     Ok(Json(
         blocking(move || store.update_model(&id, &spec)).await?,
@@ -243,6 +249,10 @@ pub async fn delete_model(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
+    let _guard = state.search.mutations.lock().await;
+    if crate::search_groups::saved(&state).await?.values().any(|g| g.helper.as_ref().is_some_and(|h| h.model_id == id)) {
+        return Err(ApiError::new(StatusCode::CONFLICT, "该模型仍用于搜索摘要，请先修改搜索组合"));
+    }
     let store = state.store.clone();
     blocking(move || store.delete_model(&id)).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -262,7 +272,7 @@ pub async fn create_character(
     let _guard = state.search.mutations.lock().await;
     check_character(&state, &body).await?;
     if let Some(id) = &body.search_service_id {
-        state.search.validate_binding(id).await?;
+        crate::search_groups::validate_binding(&state, id).await?;
     }
     let store = state.store.clone();
     let c = blocking(move || store.create_character(&body)).await?;
@@ -281,7 +291,7 @@ pub async fn update_character(
     check_character(&state, &body).await?;
     if body.search_service_id != previous.spec.search_service_id {
         if let Some(id) = &body.search_service_id {
-            state.search.validate_binding(id).await?;
+            crate::search_groups::validate_binding(&state, id).await?;
         }
     }
     let store = state.store.clone();

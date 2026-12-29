@@ -109,8 +109,9 @@ async fn search(State(state): State<Arc<Inner>>,headers: HeaderMap,value: Result
     let request = body(value)?;
     validation::uuid(&request.request_id)?;
     validation::uuid(&request.service_id)?;
-    if request.query.trim().is_empty() || request.query.chars().count() > 128 || !(1..=10).contains(&request.limit) { return Err(SearchError::new(400,"invalid_query_or_limit")); }
+    if request.query.trim().is_empty() || request.query.chars().count() > 128 || !(1..=50).contains(&request.limit) { return Err(SearchError::new(400,"invalid_query_or_limit")); }
     let service = selected(&state,&request.service_id)?;
+    if service.kind == ServiceKind::Gpt && request.limit > 10 { return Err(SearchError::new(400,"invalid_query_or_limit")); }
     let credential_headers = headers.get_all(crate::client::ACCOUNT_ACCESS_HEADER);
     let mut credentials = credential_headers.iter();
     let credential = credentials.next();

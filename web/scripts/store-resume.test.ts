@@ -77,11 +77,13 @@ test("resuming a stale completed reply restores full graphic content and keeps t
 test("resuming a running reply replaces only its observer and applies the latest snapshot", async () => {
   active = true;
   const stale = staleTurn();
+  store.handleTurnEvent(stale, { type: "search_progress", data: { phase: "reading" } });
   const observer = stale.observer;
   const resumed = store.resumeActiveTurn();
   await stateReached(() => store.currentLive()?.content() === "latest snapshot");
   assert.equal(observer.signal.aborted, true);
   assert.equal(store.currentLive()?.assistantId(), complete.id);
+  assert.equal(store.currentLive()?.searchPhase(), null, "an older server snapshot without a phase clears stale activity");
   assert.equal(store.composerText(), "keep my draft");
   assert.equal(writes, 0);
   await store.openConversation(null, false, true);

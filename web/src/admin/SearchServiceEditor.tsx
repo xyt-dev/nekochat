@@ -26,22 +26,22 @@ export function SearchServiceEditor(props: {
       return;
     }
     if (initial?.has_api_key && body.auth_mode === "shared_chatgpt"
-      && !confirm("改用 ChatGPT 订阅将删除此服务已保存的 API key，确认切换吗？")) return;
+      && !confirm("改用 ChatGPT 订阅将删除此引擎已保存的 API key，确认切换吗？")) return;
     try { await props.onSave(body); }
-    catch { setError("未能确认保存，请检查服务配置和引擎连接。"); }
+    catch { setError("未能确认保存，请检查引擎配置和连接。"); }
   }
   function cancel() {
-    if (!dirty() || confirm("放弃未保存的服务设置吗？")) props.onCancel();
+    if (!dirty() || confirm("放弃未保存的引擎设置吗？")) props.onCancel();
   }
 
   return (
     <section class="admin-card" aria-labelledby="search-service-editor-title">
-      <h3 id="search-service-editor-title">{initial ? "编辑搜索服务" : "新增搜索服务"}</h3>
+      <h3 id="search-service-editor-title">{initial ? "编辑搜索引擎" : "新增搜索引擎"}</h3>
       <form class="admin-editor" data-dirty={dirty()} aria-busy={props.saving} onSubmit={(event) => void submit(event)}>
         <fieldset disabled={props.saving}>
           <div class="admin-form-grid">
             <label>
-              服务名称
+              引擎名称
               <input name="search-service-name" ref={nameInput} required value={value().name}
                 onInput={(event) => update({ name: event.currentTarget.value })} />
             </label>
@@ -66,7 +66,7 @@ export function SearchServiceEditor(props: {
             <label class="admin-check">
               <input name="search-service-enabled" type="checkbox" checked={value().enabled}
                 onChange={(event) => update({ enabled: event.currentTarget.checked })} />
-              启用此服务
+              启用此引擎
             </label>
           </div>
           <Show when={value().auth_mode === "api_key"} fallback={
@@ -92,20 +92,20 @@ export function SearchServiceEditor(props: {
             <p class="admin-note">按提供商的 API 价格计费。密钥不会回显，未配置密钥时无法搜索。</p>
           </Show>
           <Show when={value().kind === "gpt"}>
-            <details>
-              <summary>GPT 模型 · {value().model.trim() || "引擎默认"}</summary>
+            <div class="admin-search-helper">
               <label>
-                模型标识（留空使用引擎默认模型）
+                GPT 联网搜索模型（留空使用引擎默认模型）
                 <input name="search-service-model" value={value().model}
                   onInput={(event) => update({ model: event.currentTarget.value })} />
               </label>
-            </details>
+              <p class="admin-note">此模型负责联网查找来源，不是整理结果的辅助模型。辅助模型在「搜索组合」中从模型库选择。</p>
+            </div>
           </Show>
         </fieldset>
         <Show when={error()}><p class="admin-error" role="alert">{error()}</p></Show>
         <div class="admin-actions">
           <button type="submit" class="primary" disabled={props.saving || !dirty()}>
-            {props.saving ? "保存中…" : "保存服务"}
+            {props.saving ? "保存中…" : "保存引擎"}
           </button>
           <button type="button" disabled={props.saving} onClick={cancel}>取消</button>
         </div>

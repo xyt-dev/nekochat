@@ -251,14 +251,6 @@ export function LiveMessage(props: { turn: LiveTurn }) {
     return end === null ? `思考中 ${seconds(Math.max(now(), start) - start)} 秒` : `思考了 ${seconds(end - start)} 秒`;
   };
   const generating = () => t.error() === null;
-  const status = () => {
-    if (t.stopping()) return "正在停止…";
-    switch (t.connectionState()) {
-      case "connecting": return "正在连接…";
-      case "reconnecting": return "连接已断开，正在恢复…";
-      case "streaming": return "思考中…";
-    }
-  };
   return (
     <MessageShell class="msg-assistant">
       <div class="message-avatar"><Avatar name={t.characterName() || "助手"} url={t.characterAvatar()} /></div>
@@ -272,7 +264,7 @@ export function LiveMessage(props: { turn: LiveTurn }) {
       <Show when={t.error()}>{(msg) => <div class="msg-error" role="alert">{msg()}</div>}</Show>
       <div class="debug">
         <Show when={generating()}>
-          <span class="generating" data-state={t.stopping() ? "stopping" : t.connectionState()}>{status()}</span>
+          <span class="generating" data-state={t.stopping() ? "stopping" : t.connectionState()}>{t.statusLabel()}</span>
         </Show>
       </div>
       </div>

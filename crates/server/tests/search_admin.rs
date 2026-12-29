@@ -196,6 +196,8 @@ async fn every_search_management_route_denies_ordinary_users() {
     for (method, path) in [
         ("GET", "/connection"), ("PUT", "/connection"), ("POST", "/connection/test"),
         ("GET", "/services"), ("POST", "/services"), ("PUT", "/services/id"), ("DELETE", "/services/id"),
+        ("GET", "/groups"), ("POST", "/groups"), ("PUT", "/groups/id"), ("DELETE", "/groups/id"),
+        ("POST", "/groups/id/test"),
         ("POST", "/services/id/test"), ("GET", "/usage")
     ] {
         let response = app.client.request(method.parse().unwrap(), app.url(&format!("/api/admin/search{path}"))).json(&json!({})).send().await.unwrap();

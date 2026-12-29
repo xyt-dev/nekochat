@@ -122,7 +122,7 @@ async fn malformed_secret_inputs_get_fixed_errors_and_disabled_services_stay_out
 async fn query_limits_count_unicode_characters_and_json_requests_are_bounded() {
     let directory = tempfile::tempdir().unwrap();
     let engine = Engine::open(directory.path(),"runtime-secret","admin-secret").unwrap();
-    for (query,limit) in [(" ".to_owned(),5),("猫".repeat(129),5),("valid".to_owned(),0),("valid".to_owned(),11)] {
+    for (query,limit) in [(" ".to_owned(),5),("猫".repeat(129),5),("valid".to_owned(),0),("valid".to_owned(),51)] {
         let request = json!({"request_id":uuid::Uuid::new_v4().to_string(),"service_id":"bb2ad4e7-6168-4be2-a214-0177cb4320f0","query":query,"limit":limit});
         assert_eq!(call(&engine,"POST","/v1/search",Some("runtime-secret"),request).await.0,StatusCode::BAD_REQUEST);
     }
@@ -130,6 +130,32 @@ async fn query_limits_count_unicode_characters_and_json_requests_are_bounded() {
     assert_eq!(call(&engine,"POST","/v1/search",Some("runtime-secret"),valid).await.0,StatusCode::NOT_FOUND);
     let oversized = json!({"name":"x".repeat(20000),"kind":"deepseek","enabled":false,"auth_mode":"api_key"});
     assert_eq!(call(&engine,"POST","/v1/admin/services",Some("admin-secret"),oversized).await.0,StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn search_limit_depends_on_the_selected_engine() {
+    let directory = tempfile::tempdir().unwrap();
+    let engine = Engine::open(directory.path(),"runtime-secret","admin-secret").unwrap();
+    for (kind, max) in [("deepseek", 50), ("gpt", 10)] {
+        let mut write = service(Some("fixture-key"), false);
+        write["kind"] = json!(kind);
+        let (status, created) = call(&engine, "POST", "/v1/admin/services", Some("admin-secret"), write).await;
+        assert_eq!(status, StatusCode::CREATED);
+        for limit in [max, max + 1] {
+            // Pre-cancel valid requests so validation runs but no provider is contacted.
+            let id = uuid::Uuid::new_v4().to_string();
+            call(&engine, "POST", "/v1/cancel", Some("runtime-secret"), json!({"request_id":id})).await;
+            let request = json!({"request_id":id,"service_id":created["id"],"query":"test","limit":limit});
+            let (status, value) = call(&engine, "POST", "/v1/search", Some("runtime-secret"), request).await;
+            if limit == max {
+                assert_eq!(status, StatusCode::CONFLICT);
+                assert_eq!(value["error"], "request_cancelled");
+            } else {
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                assert_eq!(value["error"], "invalid_query_or_limit");
+            }
+        }
+    }
 }
 
 #[tokio::test]

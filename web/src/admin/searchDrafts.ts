@@ -22,7 +22,7 @@ export interface ConnectionDraft {
   payload(): SearchConnectionWrite;
 }
 
-function fields<T extends object>(initial: T) {
+export function fields<T extends object>(initial: T) {
   const [value, setValue] = createSignal(initial);
   const keys = Object.keys(initial) as (keyof T)[];
   const dirty = () => keys.some((key) => value()[key] !== initial[key]);
@@ -31,10 +31,10 @@ function fields<T extends object>(initial: T) {
   return { value, dirty, update, reset };
 }
 
-function bounded(raw: string, max: number, label: string) {
+export function bounded(raw: string, max: number, label: string, min = 1) {
   const value = Number(raw);
-  if (!Number.isInteger(value) || value < 1 || value > max) {
-    throw new Error(`${label}须为 1–${max} 的整数。`);
+  if (!raw.trim() || !Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`${label}须为 ${min}–${max} 的整数。`);
   }
   return value;
 }
@@ -97,7 +97,7 @@ export function createServiceDraft(saved: SearchService | null) {
   function payload(): SearchServiceWrite {
     const draft = form.value();
     const name = draft.name.trim();
-    if (!name || Array.from(name).length > 100) throw new Error("服务名称须为 1–100 个字符。");
+    if (!name || Array.from(name).length > 100) throw new Error("引擎名称须为 1–100 个字符。");
     const model = draft.kind === "gpt" ? draft.model.trim() || null : null;
     if (model && !/^[\w.-]{1,100}$/.test(model)) {
       throw new Error("模型标识只能包含英文字母、数字、点、连字符和下划线，最多 100 个字符。");

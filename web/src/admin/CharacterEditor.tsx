@@ -2,7 +2,8 @@ import { createMemo, createSignal, For, Index, onCleanup, onMount, Show } from "
 import { BackgroundImage } from "../components/BackgroundImage";
 import { localImageUrl } from "../localImages";
 import { AdminError, errorMessage, type AdminApi, type Character, type CharacterRecipe, type ListedModel,
-  type Provider, type ResourcePack, type SearchService } from "./api";
+  type Provider, type ResourcePack, type SearchGroup } from "./api";
+import { groupLabel } from "./searchGroups";
 import { AvatarInput } from "./AvatarInput";
 import { PackPreview } from "./ResourcePacks";
 import {
@@ -15,64 +16,51 @@ interface DraftControls {
   change: (patch: Partial<CharacterDraft>) => void;
 }
 
+interface RoleSearch {
+  groups: SearchGroup[];
+  status: "loading" | "ready" | "failed";
+  reload: () => Promise<void>;
+}
+
 function SearchBinding(props: {
-  api: AdminApi;
+  search: RoleSearch;
+  models: ListedModel[];
   initial: string;
   value: string;
   onChange: (id: string) => void;
 }) {
-  const [services, setServices] = createSignal<SearchService[]>([]);
-  const [loading, setLoading] = createSignal(false);
-  const [failed, setFailed] = createSignal(false);
-  const controller = new AbortController();
-  const originalMissing = createMemo(() => props.initial && !services().some((item) => item.id === props.initial));
-  const current = createMemo(() => services().find((item) => item.id === props.value));
-
-  async function load() {
-    if (controller.signal.aborted || loading()) return;
-    setLoading(true);
-    setFailed(false);
-    try {
-      const result = await props.api.searchServices(controller.signal);
-      if (!controller.signal.aborted) setServices(result);
-    } catch {
-      if (!controller.signal.aborted) setFailed(true);
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
-    }
-  }
-  onMount(() => void load());
-  onCleanup(() => controller.abort());
+  const originalMissing = createMemo(() => props.initial && !props.search.groups.some((item) => item.id === props.initial));
+  const current = createMemo(() => props.search.groups.find((item) => item.id === props.value));
 
   return (
     <div>
       <label>
-        搜索服务
+        搜索组合
         <select name="character-search-service" value={props.value} onChange={(event) => props.onChange(event.currentTarget.value)}>
           <option value="" selected={!props.value}>不使用搜索</option>
           <Show when={originalMissing()}>
             <option value={props.initial} selected={props.value === props.initial}>保留原绑定 · {props.initial}</option>
           </Show>
-          <For each={services()}>{(service) => (
+          <For each={props.search.groups}>{(group) => (
             <option
-              value={service.id} selected={props.value === service.id}
-              disabled={service.id !== props.initial && (!service.enabled || !service.connected)}
+              value={group.id} selected={props.value === group.id}
+              disabled={group.id !== props.initial && (!group.enabled || !group.connected)}
             >
-              {service.name} · {service.kind === "deepseek" ? "DeepSeek" : "GPT"}
-              {!service.enabled ? "（已停用）" : !service.connected ? "（未授权）" : ""}
+              {groupLabel(group, props.models)}
             </option>
           )}</For>
         </select>
       </label>
-      <Show when={loading()}><p class="admin-note" role="status">正在读取搜索服务…</p></Show>
-      <Show when={failed()}>
+      <p class="admin-note">在<a href="#search">搜索服务</a>中配置引擎和辅助模型。绑定后可发送搜索词并产生额外费用。</p>
+      <Show when={props.search.status === "loading"}><p class="admin-note" role="status">正在读取搜索组合…</p></Show>
+      <Show when={props.search.status === "failed"}>
         <div class="admin-actions">
           <span class="admin-note" role="status">搜索目录暂不可用，仍可编辑角色。</span>
-          <button type="button" onClick={() => void load()}>重试读取</button>
+          <button type="button" onClick={() => void props.search.reload()}>重试读取</button>
         </div>
       </Show>
-      <Show when={!loading() && props.value && (!current()?.enabled || !current()?.connected)}>
-        <p class="admin-note">当前服务不可用或状态未知。选择「不使用搜索」才会解除绑定。</p>
+      <Show when={props.search.status !== "loading" && props.value && (!current()?.enabled || !current()?.connected)}>
+        <p class="admin-note">当前组合不可用或状态未知。选择「不使用搜索」才会解除绑定。</p>
       </Show>
     </div>
   );
@@ -291,6 +279,7 @@ export function CharacterEditor(props: {
   models: ListedModel[];
   providers: Provider[];
   packs: ResourcePack[];
+  search: RoleSearch;
   onSaved: () => Promise<void>;
   onCancel: () => void;
 }) {
@@ -345,7 +334,7 @@ export function CharacterEditor(props: {
       if (!disposed) {
         setError(failure instanceof AdminError && failure.status === 409
           ? "角色名称已存在，请更换内部名称。"
-          : "未能确认保存结果，请检查模型、搜索服务和图片是否仍可用。");
+          : "未能确认保存结果，请检查模型、搜索组合和图片是否仍可用。");
         setBusy(false);
       }
       return;
@@ -383,7 +372,7 @@ export function CharacterEditor(props: {
               </select>
             </label>
             <SearchBinding
-              api={props.api} initial={initial.searchServiceId} value={draft().searchServiceId}
+              search={props.search} models={props.models} initial={initial.searchServiceId} value={draft().searchServiceId}
               onChange={(searchServiceId) => change({ searchServiceId })}
             />
             <label>

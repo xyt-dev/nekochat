@@ -11,7 +11,7 @@ use nekochat_store::{Node, NodeStatus, new_id};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
-use crate::chat::{TurnEvent, TurnStream, sticker_markdown};
+use crate::chat::{SearchPhase, TurnEvent, TurnStream, sticker_markdown};
 
 const OBSERVER_BUFFER: usize = 64;
 type Update = Option<(u64, Arc<TurnEvent>)>;
@@ -19,6 +19,7 @@ type Update = Option<(u64, Arc<TurnEvent>)>;
 #[derive(Default)]
 struct Progress {
     usage: Option<Usage>,
+    search_phase: Option<SearchPhase>,
     first: Option<Instant>,
     last: Option<Instant>,
     first_reasoning: Option<Instant>,
@@ -105,8 +106,17 @@ impl Generation {
         let _ = self.updates.send(Some((data.revision, event)));
     }
 
+    pub(crate) fn search_phase(&self, phase: SearchPhase) {
+        let mut data = self.lock();
+        if data.progress.search_phase != Some(phase) {
+            data.progress.search_phase = Some(phase);
+            self.publish(&mut data, Arc::new(TurnEvent::SearchProgress(phase)));
+        }
+    }
+
     pub(crate) fn reasoning(&self, text: String) {
         let mut data = self.lock();
+        data.progress.search_phase = None;
         let now = Instant::now();
         data.progress.first_reasoning.get_or_insert(now);
         data.progress.first.get_or_insert(now);
@@ -129,6 +139,7 @@ impl Generation {
 
     pub(crate) fn chunk(&self, chunk: ResourceChunk) {
         let mut data = self.lock();
+        data.progress.search_phase = None;
         if let Some(node) = &mut data.node {
             match &chunk {
                 ResourceChunk::Text(text) => node.content.push_str(text),
@@ -161,6 +172,7 @@ impl Generation {
         empty_completion: bool,
     ) -> (Option<Arc<Node>>, Option<Usage>) {
         let mut data = self.lock();
+        data.progress.search_phase = None;
         let end = Instant::now();
         let metrics = data.progress.metrics(data.started, end);
         let node = data.node.take().map(|mut node| {
@@ -205,6 +217,7 @@ impl Generation {
             node,
             start: data.start.clone(),
             elapsed_ms: millis(data.started.elapsed()),
+            search_phase: data.progress.search_phase,
             reasoning_start_ms: data
                 .progress
                 .first_reasoning

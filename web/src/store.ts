@@ -10,6 +10,7 @@ import {
   type NodeView,
   type PickerCharacter,
   type ProfilePatch,
+  type SearchPhase,
   type UserPublic,
   resetAccountRequests,
   postTurn,
@@ -26,11 +27,20 @@ import { resetGraphicsRuntime } from "./graphics/state";
 
 export type ConnectionState = "connecting" | "streaming" | "reconnecting";
 
+const searchLabels: Record<SearchPhase, string> = {
+  searching: "正在联网搜索…",
+  reading: "正在阅读网页…",
+  summarizing: "正在整理资料…",
+  synthesizing: "正在组织回答…",
+};
+
 /** A reply being generated; its text is buffered and copied to signals once per frame. */
 export interface LiveTurn {
   convId: string;
   started: Accessor<boolean>;
   connectionState: Accessor<ConnectionState>;
+  searchPhase: Accessor<SearchPhase | null>;
+  statusLabel: Accessor<string>;
   assistantId: Accessor<string>;
   /** User message the reply answers. */
   parentId: Accessor<string | null>;
@@ -56,6 +66,7 @@ export interface LiveTurn {
   set: {
     started: Setter<boolean>;
     connectionState: Setter<ConnectionState>;
+    searchPhase: (phase: SearchPhase | null | undefined) => void;
     assistantId: Setter<string>;
     parentId: Setter<string | null>;
     characterId: Setter<string>;
@@ -77,6 +88,7 @@ export interface Editing {
 function createLiveTurn(convId: string, parentId: string | null): LiveTurn {
   const [started, setStarted] = createSignal(false);
   const [connectionState, setConnectionState] = createSignal<ConnectionState>("connecting");
+  const [searchPhase, setSearchPhase] = createSignal<SearchPhase | null>(null);
   const [assistantId, setAssistantId] = createSignal("");
   const [parent, setParent] = createSignal(parentId);
   const [characterId, setCharacterId] = createSignal("");
@@ -88,10 +100,24 @@ function createLiveTurn(convId: string, parentId: string | null): LiveTurn {
   const [reasoningEnd, setReasoningEnd] = createSignal<number | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [stopping, setStopping] = createSignal(false);
+  const statusLabel = () => {
+    if (error() !== null) return "";
+    if (stopping()) return "正在停止…";
+    switch (connectionState()) {
+      case "connecting": return "正在连接…";
+      case "reconnecting": return "连接已断开，正在恢复…";
+      case "streaming": {
+        const phase = searchPhase();
+        return phase ? searchLabels[phase] : "思考中…";
+      }
+    }
+  };
   return {
     convId,
     started,
     connectionState,
+    searchPhase,
+    statusLabel,
     assistantId,
     parentId: parent,
     characterId,
@@ -111,6 +137,10 @@ function createLiveTurn(convId: string, parentId: string | null): LiveTurn {
     set: {
       started: setStarted,
       connectionState: setConnectionState,
+      searchPhase(phase) {
+        // Only known phase names enter the UI, even on a newer server's stream.
+        setSearchPhase(typeof phase === "string" && Object.hasOwn(searchLabels, phase) ? phase : null);
+      },
       assistantId: setAssistantId,
       parentId: setParent,
       characterId: setCharacterId,
@@ -675,7 +705,16 @@ function createAppStore() {
   /** Feeds one SSE event into a live turn and the open conversation. */
   function handleTurnEvent(turn: LiveTurn, ev: TurnEvent): boolean {
     if ((ev.type === "done" || ev.type === "error") && ev.data.node && turn.assistantId() && ev.data.node.id !== turn.assistantId()) return false;
-    if (turn.connectionState() !== "streaming") turn.set.connectionState("streaming");
+    // Progress belongs only to this observer's live reply, never to history or the draft.
+    if (ev.type === "search_progress") {
+      if (!turn.started() || turn.stopRequested || turn.error() !== null) return false;
+      turn.set.searchPhase(ev.data.phase);
+      return true;
+    }
+    if (ev.type !== "snapshot") {
+      if (turn.searchPhase() !== null) turn.set.searchPhase(null);
+      if (turn.connectionState() !== "streaming") turn.set.connectionState("streaming");
+    }
     if (ev.type !== "text" && ev.type !== "reasoning") {
       listRevision++;
     }
@@ -706,6 +745,8 @@ function createAppStore() {
           turn.set.stopping(false);
         }
         batch(() => {
+          turn.set.connectionState("streaming");
+          turn.set.searchPhase(turn.stopRequested ? null : ev.data.search_phase);
           turn.set.assistantId(node.id);
           turn.set.parentId(node.parent_id);
           turn.set.characterId(node.character_id ?? "");
@@ -896,6 +937,7 @@ function createAppStore() {
     if (!turn || turn.stopping()) return;
     turn.stopRequested = true;
     turn.set.stopping(true);
+    turn.set.searchPhase(null);
     await requestStop(turn);
   }
 
